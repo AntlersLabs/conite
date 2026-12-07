@@ -2,7 +2,7 @@
 ; Build: iscc /DMyAppVersion=0.1.0 conite.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.9"
+  #define MyAppVersion "0.1.10"
 #endif
 
 #ifndef SourceRoot

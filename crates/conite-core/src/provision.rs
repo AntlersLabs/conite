@@ -596,12 +596,84 @@ fn npm_cli_path(node: &Path) -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-/// Download Node when a starter kit needs npm. Plain Laravel does not touch Node.
+/// Wrap a Node.js already installed on this machine, when it ships npm next to the binary.
+/// Managed Node stays the fallback.
+fn system_node_runtime(node: PathBuf, version: semver::Version) -> Option<NodeRuntime> {
+    let bin_dir = node.parent()?.to_path_buf();
+    let npm = npm_launcher(&bin_dir)?;
+    Some(NodeRuntime {
+        npm_cli: npm_cli_path(&node).unwrap_or(npm),
+        node,
+        bin_dir,
+        version: version.to_string(),
+    })
+}
+
+fn node_version(node: &Path) -> Option<semver::Version> {
+    let mut command = Command::new(node);
+    command
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide_console(&mut command);
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let version = String::from_utf8_lossy(&output.stdout);
+    semver::Version::parse(version.trim().trim_start_matches('v')).ok()
+}
+
+/// The Vite versions shipped by the Laravel starter kits accept Node 20.19+ or 22.12+.
+fn node_supports_vite(version: &semver::Version) -> bool {
+    (version.major == 20 && version.minor >= 19)
+        || (version.major == 22 && version.minor >= 12)
+        || version.major > 22
+}
+
+fn npm_launcher(bin_dir: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    const NAMES: &[&str] = &["npm.cmd", "npm.exe", "npm.bat"];
+    #[cfg(not(windows))]
+    const NAMES: &[&str] = &["npm"];
+    NAMES
+        .iter()
+        .map(|name| bin_dir.join(name))
+        .find(|path| path.is_file())
+}
+
+/// Use Node.js, in this order: Conite's managed copy, one already installed on this machine,
+/// then a download. Plain Laravel does not touch Node.
 pub fn ensure_node(paths: &Paths, progress: Progress<'_>) -> Result<NodeRuntime, String> {
     if let Some(runtime) = installed_node(paths) {
         progress("Node.js is ready", Some(1.0));
         return Ok(runtime);
     }
+
+    progress("Checking for an existing Node.js", Some(0.02));
+    if let Some(found) = crate::detect::find_on_path("node") {
+        match node_version(&found) {
+            Some(version) if node_supports_vite(&version) => {
+                if let Some(runtime) = system_node_runtime(found, version) {
+                    progress(
+                        &format!("Using Node.js {} already on this PC", runtime.version),
+                        Some(0.85),
+                    );
+                    return Ok(runtime);
+                }
+            }
+            Some(version) => progress(
+                &format!(
+                    "Node.js {version} is too old for the starter kit; installing {}",
+                    node_release().version
+                ),
+                Some(0.04),
+            ),
+            None => {}
+        }
+    }
+
     let release = node_release();
     let destination = node_install_dir(paths);
     let downloads = paths.data_dir.join("downloads");
@@ -1335,4 +1407,29 @@ fn set_env(path: &Path, key: &str, value: &str) -> Result<(), String> {
     let mut output = lines.join("\n");
     output.push('\n');
     fs::write(path, output).map_err(|error| format!("Couldn't write .env: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vite_accepts_only_supported_node_versions() {
+        for supported in [
+            "20.19.0", "20.20.1", "22.12.0", "22.14.0", "23.0.0", "24.1.0",
+        ] {
+            let version = semver::Version::parse(supported).expect("version");
+            assert!(
+                node_supports_vite(&version),
+                "{supported} should be supported"
+            );
+        }
+        for unsupported in ["18.20.4", "20.18.3", "21.7.3", "22.11.0"] {
+            let version = semver::Version::parse(unsupported).expect("version");
+            assert!(
+                !node_supports_vite(&version),
+                "{unsupported} should be rejected"
+            );
+        }
+    }
 }

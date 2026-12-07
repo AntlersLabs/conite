@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use semver::Version;
 use serde::Deserialize;
-use ureq::tls::{TlsConfig, TlsProvider};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 /// The project's release repository. CI stamps a fork's own repository into the build;
 /// a local build falls back here unless CONITE_GITHUB_REPO overrides it at run time.
@@ -80,6 +80,9 @@ pub fn configured() -> bool {
 fn tls() -> TlsConfig {
     TlsConfig::builder()
         .provider(TlsProvider::NativeTls)
+        // Trust what the operating system trusts. The bundled Mozilla roots alone reject
+        // valid chains from corporate proxies and antivirus HTTPS inspection.
+        .root_certs(RootCerts::PlatformVerifier)
         .build()
 }
 
@@ -139,11 +142,18 @@ fn check_repo(repo: &str, current: &str) -> Result<Option<UpdateInfo>, String> {
 fn describe(error: ureq::Error) -> String {
     match error {
         ureq::Error::StatusCode(403) | ureq::Error::StatusCode(429) => {
-            "GitHub's API rate limit was reached. Try again later.".to_owned()
+            "The server's rate limit was reached. Try again later.".to_owned()
         }
-        ureq::Error::StatusCode(code) => format!("GitHub returned HTTP {code}."),
-        ureq::Error::Timeout(_) => "GitHub didn't answer in time.".to_owned(),
-        other => format!("Couldn't reach GitHub: {other}"),
+        ureq::Error::StatusCode(code) => format!("The server returned HTTP {code}."),
+        ureq::Error::Timeout(_) => "The server didn't answer in time.".to_owned(),
+        other => {
+            let text = other.to_string();
+            if text.contains("certificate") || text.contains("user-specified roots") {
+                "The server's TLS certificate couldn't be verified. A proxy, antivirus or corporate network may be intercepting HTTPS.".to_owned()
+            } else {
+                format!("Couldn't reach the server: {text}")
+            }
+        }
     }
 }
 
