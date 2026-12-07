@@ -261,21 +261,13 @@ fn service_card(p: &Pal, k: &Kit, dark: bool, s: &ConiteApp, kind: ServiceKind) 
             Some(&ic::STOP),
             move |s, tx| s.stop(kind, tx),
         )
-    } else if service.kind.needs_init() && !service.data_ready {
-        action_button(
-            k,
-            "Set up",
-            ButtonVariant::Outline,
-            Some(&ic::SETTINGS_GEAR),
-            move |s, _tx| s.open_service(kind),
-        )
     } else {
         action_button(
             k,
             "Start",
             ButtonVariant::Ghost,
             Some(&conite_ui::icons::PLAY),
-            move |s, tx| s.start(kind, tx),
+            move |s, tx| s.start_service(kind, tx),
         )
     };
     if busy {
@@ -683,7 +675,7 @@ fn service_row(p: &Pal, k: &Kit, snap: &ServiceSnapshot) -> El {
             "Start",
             ButtonVariant::Ghost,
             Some(&conite_ui::icons::PLAY),
-            move |s, tx| s.start(kind, tx),
+            move |s, tx| s.start_service(kind, tx),
         )
     };
 
@@ -729,7 +721,7 @@ fn service_row(p: &Pal, k: &Kit, snap: &ServiceSnapshot) -> El {
         meta
     } else if snap.kind.needs_init() && !snap.data_ready {
         meta.child(
-            text("Needs setup".to_owned())
+            text("Set up on start".to_owned())
                 .font(UI_SMALL)
                 .color(p.warning),
         )

@@ -439,7 +439,7 @@ fn install(s: &ConiteApp, p: &Pal, k: &Kit, kind: ServiceKind, layers: &mut Vec<
                         .child(install_log(p, &log));
                     if kind.needs_init() {
                         body = body.child(
-                            text("Next: open the service settings and initialize its data folder before the first start.".to_owned())
+                            text("You can start it now; the first start initializes its data directory automatically.".to_owned())
                                 .font(UI_SMALL)
                                 .color(p.muted)
                                 .wrap(),

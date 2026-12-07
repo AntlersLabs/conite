@@ -760,6 +760,9 @@ impl Conite {
         if !kind.needs_init() {
             return Ok(());
         }
+        if data_ready(kind, &self.paths.service_data(kind)) {
+            return Ok(());
+        }
         let settings = self.service_settings(kind);
         let binary = resolve_service_binary(&self.paths, &settings).ok_or_else(|| {
             format!(
@@ -1317,7 +1320,13 @@ fn port_problem(port: u16) -> Option<String> {
 }
 
 fn mysql_ready(data: &Path) -> bool {
-    data.join("mysql").is_dir() || data.join("ibdata1").is_file()
+    let marker = ["ibdata1", "ib_logfile0", "aria_log_control", "mysql.ibd"]
+        .iter()
+        .any(|file| data.join(file).is_file());
+    let mysql_has_files = std::fs::read_dir(data.join("mysql"))
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false);
+    marker && mysql_has_files
 }
 
 fn postgres_ready(data: &Path) -> bool {
@@ -1333,6 +1342,9 @@ fn data_ready(kind: ServiceKind, data: &Path) -> bool {
 }
 
 fn init_mysql(binary: &Path, data: &Path) -> Result<String, String> {
+    // A failed earlier attempt can leave an empty mysql/ directory, which makes both
+    // initializers refuse to run. Remove it only when it is empty; never delete data.
+    let _ = std::fs::remove_dir(data.join("mysql"));
     let name = binary
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())

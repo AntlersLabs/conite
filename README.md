@@ -31,7 +31,8 @@ This is the **foundation milestone**. What works today:
   so sudo can ask for the administrator password, then watches for the new binary.
 - Binary resolution in a documented order: an explicit path, then Conite's managed
   folder (`~/.local/share/conite/bin`), then the system `PATH`.
-- First-run setup for MySQL/MariaDB and PostgreSQL data directories.
+- Automatic first-start setup for MySQL/MariaDB and PostgreSQL: the data directory is
+  initialized, then the service starts, from the same Start button.
 - Generated, self-contained Nginx and Apache configurations.
 - Project detection for Laravel, Rails, Phoenix and Django, with framework versions read
   from the manifests the project already has.
@@ -122,6 +123,11 @@ silently.
   executable.
 - **macOS:** runs Homebrew (`brew install …`) without administrator rights.
 - **Windows:** runs winget with the agreement flags, and Windows handles elevation.
+
+Databases initialize automatically on their first start: Conite runs `mysqld
+--initialize-insecure`, `mariadb-install-db` or `initdb` against its own data directory,
+waits for it to finish, and then starts the service. This is the equivalent of Laragon
+shipping a pre-initialized MariaDB — no separate “Initialize” step is needed for normal use.
 
 Some distributions start the new service automatically. If that service takes the default
 port, stop the system service or change Conite's port in service settings.

@@ -1,12 +1,12 @@
 //! Conite's app state: the engine plus everything the dashboard needs on screen.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
 use conite_core::{
     Appearance, Conite, CoreEvent, LogLine, RuntimeInfo, ServiceKind, ServiceSettings,
-    ServiceSnapshot, Settings, Site, UpdateInfo,
+    ServiceSnapshot, ServiceStatus, Settings, Site, UpdateInfo,
 };
 use rune::{Image, TextEdit, Tx};
 
@@ -92,6 +92,8 @@ pub struct ConiteApp {
     pub log_filter: Option<ServiceKind>,
     pub toast: Option<Toast>,
     pub pending_restart: Option<ServiceKind>,
+    /// Services whose data directory is initializing before their first start.
+    pub pending_start: BTreeSet<ServiceKind>,
     /// The custom Conite mark, rasterized from assets/conite.svg in both ink variants.
     pub logo_dark: Option<Image>,
     pub logo_light: Option<Image>,
@@ -125,6 +127,7 @@ impl ConiteApp {
             log_filter: None,
             toast: None,
             pending_restart: None,
+            pending_start: BTreeSet::new(),
             logo_dark: None,
             logo_light: None,
             update: None,
@@ -270,6 +273,33 @@ impl ConiteApp {
         );
     }
 
+    /// Start a service, initializing a database's data directory first when this is its first
+    /// run. This is the one-click path Laragon users expect.
+    pub fn start_service(&mut self, kind: ServiceKind, tx: &mut Tx) {
+        let Some(snapshot) = self.service(kind) else {
+            return;
+        };
+        if snapshot.installed() && snapshot.kind.needs_init() && !snapshot.data_ready {
+            match self.core.initialize(kind) {
+                Ok(()) => {
+                    self.pending_start.insert(kind);
+                    self.toast(
+                        format!(
+                            "Setting up {} — first start initializes its data directory.",
+                            kind.name()
+                        ),
+                        false,
+                        tx.clock(),
+                    );
+                }
+                Err(err) => self.toast(err, true, tx.clock()),
+            }
+            self.refresh_services();
+            return;
+        }
+        self.start(kind, tx);
+    }
+
     pub fn start(&mut self, kind: ServiceKind, tx: &mut Tx) {
         match self.core.start(kind) {
             Ok(()) => self.toast(format!("Starting {}.", kind.name()), false, tx.clock()),
@@ -291,26 +321,62 @@ impl ConiteApp {
         self.refresh_services();
     }
 
-    pub fn start_all(&mut self, tx: &mut Tx) {
-        let started = self
-            .services
-            .iter()
-            .filter(|s| s.installed() && s.stopped() && (!s.kind.needs_init() || s.data_ready))
-            .count();
-        self.core.start_all();
-        self.refresh_services();
-        if started == 0 {
-            self.toast("No stopped services are ready to start.", false, tx.clock());
-        } else {
-            self.toast(
-                format!(
-                    "Starting {started} service{}.",
-                    if started == 1 { "" } else { "s" }
-                ),
-                false,
-                tx.clock(),
-            );
+    /// Start the services marked for autostart, initializing first-run databases first.
+    pub fn start_autostart(&mut self) {
+        let snapshots = self.services.clone();
+        for snapshot in snapshots {
+            if !snapshot.autostart || !snapshot.installed() || !snapshot.stopped() {
+                continue;
+            }
+            if snapshot.kind.needs_init() && !snapshot.data_ready {
+                if self.core.initialize(snapshot.kind).is_ok() {
+                    self.pending_start.insert(snapshot.kind);
+                }
+            } else {
+                let _ = self.core.start(snapshot.kind);
+            }
         }
+        self.refresh_services();
+    }
+
+    pub fn start_all(&mut self, tx: &mut Tx) {
+        let snapshots = self.services.clone();
+        let mut starting = 0;
+        let mut initializing = 0;
+        for snapshot in snapshots {
+            if !snapshot.installed() || !snapshot.stopped() {
+                continue;
+            }
+            if snapshot.kind.needs_init() && !snapshot.data_ready {
+                match self.core.initialize(snapshot.kind) {
+                    Ok(()) => {
+                        self.pending_start.insert(snapshot.kind);
+                        initializing += 1;
+                    }
+                    Err(err) => self.toast(err, true, tx.clock()),
+                }
+            } else if self.core.start(snapshot.kind).is_ok() {
+                starting += 1;
+            }
+        }
+        self.refresh_services();
+        let message = match (starting, initializing) {
+            (0, 0) => "No installed, stopped services are ready to start.".to_owned(),
+            (started, 0) => format!(
+                "Starting {started} service{}.",
+                if started == 1 { "" } else { "s" }
+            ),
+            (0, setting_up) => format!(
+                "Setting up {setting_up} database{}. They start automatically when ready.",
+                if setting_up == 1 { "" } else { "s" }
+            ),
+            (started, setting_up) => format!(
+                "Starting {started} service{} and setting up {setting_up} database{}.",
+                if started == 1 { "" } else { "s" },
+                if setting_up == 1 { "" } else { "s" }
+            ),
+        };
+        self.toast(message, false, tx.clock());
     }
 
     pub fn stop_all(&mut self, tx: &mut Tx) {
@@ -531,6 +597,25 @@ impl ConiteApp {
             }
             self.refresh_services();
             changed = true;
+        }
+        let pending: Vec<ServiceKind> = self.pending_start.iter().copied().collect();
+        for kind in pending {
+            let Some(snapshot) = self.service(kind) else {
+                self.pending_start.remove(&kind);
+                continue;
+            };
+            if snapshot.stopped() {
+                // The initializer finished (ready or not); try the actual start once.
+                self.pending_start.remove(&kind);
+                if let Err(err) = self.core.start(kind) {
+                    self.toast(err, true, now);
+                }
+                self.refresh_services();
+                changed = true;
+            } else if matches!(snapshot.status, ServiceStatus::Failed { .. }) {
+                self.pending_start.remove(&kind);
+                changed = true;
+            }
         }
         if let Some(toast) = &self.toast {
             if now >= toast.until {

@@ -46,10 +46,10 @@ pub fn setup(s: &mut ConiteApp, waker: Waker) {
     s.logo_dark = Some(load_logo(&cache, false));
     s.logo_light = Some(load_logo(&cache, true));
     s.core.refresh_runtimes();
-    if s.settings.start_services {
-        s.core.start_autostart();
-    }
     s.refresh_services();
+    if s.settings.start_services {
+        s.start_autostart();
+    }
 }
 
 /// The custom mark shipped as assets/conite.svg. The artwork's white facet becomes the theme's
