@@ -4,6 +4,7 @@
 //! otherwise opens a terminal where sudo (or pkexec) can ask for the administrator password.
 //! macOS uses Homebrew; Windows uses winget. The plan is always shown before it runs.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "windows")]

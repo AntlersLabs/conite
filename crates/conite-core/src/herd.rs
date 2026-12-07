@@ -174,11 +174,10 @@ fn is_project(dir: &Path) -> bool {
     .any(|marker| dir.join(marker).is_file())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn finds_parked_and_linked_herd_sites() {
         let root = std::env::temp_dir().join(format!("conite-herd-{}", std::process::id()));

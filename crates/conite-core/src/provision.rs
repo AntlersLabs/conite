@@ -365,19 +365,18 @@ fn write_php_ini(ini: &Path, php_dir: &Path) -> Result<(), String> {
     {
         let ext = php_dir.join("ext");
         text.push_str(&format!(
-            "extension_dir = "{}"
-             extension=curl
-             extension=fileinfo
-             extension=gd
-             extension=intl
-             extension=mbstring
-             extension=openssl
-             extension=pdo_mysql
-             extension=pdo_pgsql
-             extension=pdo_sqlite
-             extension=sqlite3
-             extension=zip
-",
+            "extension_dir = \"{}\"\n\
+             extension=curl\n\
+             extension=fileinfo\n\
+             extension=gd\n\
+             extension=intl\n\
+             extension=mbstring\n\
+             extension=openssl\n\
+             extension=pdo_mysql\n\
+             extension=pdo_pgsql\n\
+             extension=pdo_sqlite\n\
+             extension=sqlite3\n\
+             extension=zip\n",
             ext.display()
         ));
     }

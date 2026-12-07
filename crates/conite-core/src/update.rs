@@ -513,6 +513,7 @@ fn install_linux_archive_at(
 }
 
 /// Pull just the conite binary out of the release archive.
+#[cfg(target_os = "linux")]
 fn extract_conite(archive: &Path, scratch: &Path) -> Result<PathBuf, String> {
     let file = fs::File::open(archive)
         .map_err(|error| format!("Couldn't open the update archive: {error}"))?;
