@@ -596,11 +596,13 @@ impl Conite {
             }
         }
         let settings = self.service_settings(kind);
+        // Resolve the binary and prepare its config before the port check, so "not installed"
+        // keeps its actionable error instead of being masked by a privileged-port failure.
+        let (mut command, line) = self.build_command(kind, &settings)?;
         if let Some(problem) = port_problem(settings.port) {
             self.push_log(kind, Stream::Stderr, problem.clone());
             return Err(problem);
         }
-        let (mut command, line) = self.build_command(kind, &settings)?;
         self.push_log(kind, Stream::System, format!("$ {line}"));
         rotate_log(&self.paths.service_log(kind));
         match command.spawn() {

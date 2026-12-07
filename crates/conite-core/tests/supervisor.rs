@@ -124,11 +124,12 @@ fn starts_streams_and_stops_a_service() {
 fn a_missing_binary_fails_with_an_actionable_message() {
     let (root, paths) = temp_paths("missing");
     let mut config = Config::default();
-    config
+    let nginx = config
         .services
         .get_mut(&ServiceKind::Nginx)
-        .expect("nginx settings")
-        .binary = Some("/definitely/not/conite/nginx".to_owned());
+        .expect("nginx settings");
+    nginx.binary = Some("/definitely/not/conite/nginx".to_owned());
+    nginx.port = 8099;
     config.save(&paths).expect("save config");
 
     let (conite, _events) = Conite::open_at(paths);
