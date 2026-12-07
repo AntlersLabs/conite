@@ -229,47 +229,80 @@ fn service(s: &ConiteApp, p: &Pal, k: &Kit, form: &crate::app::ServiceForm, laye
                         .build(k),
                 ),
         )
-        .child(el().w_full().h(1.0).fill(p.border))
-        .child(
+        .child(el().w_full().h(1.0).fill(p.border));
+
+    if cfg!(windows) && installed {
+        body = body.child(
             row()
                 .w_full()
                 .items_center()
-                .gap(10.0)
+                .gap(12.0)
                 .child(
                     col()
                         .grow(1.0)
-                        .shrink()
                         .gap(2.0)
-                        .child(text("Data folder".to_owned()).font(UI_SMALL).color(p.muted))
+                        .child(text("Official build".to_owned()).font(UI_MED).color(p.text))
                         .child(
-                            text(snap.data_dir.to_string_lossy().to_string())
-                                .font(CODE_SMALL)
-                                .color(p.faint)
-                                .truncate(),
+                            text("Replace the detected executable with the vendor's portable build. Useful when a system package cannot initialize its data directory.".to_owned())
+                                .font(UI_SMALL)
+                                .color(p.muted)
+                                .wrap(),
                         ),
                 )
-                .child(icon_action(
-                    k,
-                    &ic::FOLDER,
-                    "Reveal data folder",
-                    rune_kit::IconButtonVariant::Ghost,
-                    {
-                        let path = snap.data_dir.clone();
-                        move |s, tx| s.reveal(tx, &path)
-                    },
-                ))
-                .child(if kind.needs_init() && installed && !snap.data_ready {
-                    Button::new("Initialize")
+                .child(
+                    Button::new("Install")
                         .variant(ButtonVariant::Outline)
                         .control_size(ControlSize::Small)
-                        .on_press_tx(move |s: &mut ConiteApp, tx| s.initialize(kind, tx))
-                        .build(k)
-                } else if snap.data_ready && kind.needs_init() {
-                    badge(k, "Initialized")
-                } else {
-                    el()
-                }),
+                        .disabled(running)
+                        .on_press_tx(move |s: &mut ConiteApp, tx| {
+                            s.open_install(kind);
+                            s.install_official(kind, tx);
+                        })
+                        .build(k),
+                ),
         );
+    }
+
+    body = body.child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(10.0)
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .gap(2.0)
+                    .child(text("Data folder".to_owned()).font(UI_SMALL).color(p.muted))
+                    .child(
+                        text(snap.data_dir.to_string_lossy().to_string())
+                            .font(CODE_SMALL)
+                            .color(p.faint)
+                            .truncate(),
+                    ),
+            )
+            .child(icon_action(
+                k,
+                &ic::FOLDER,
+                "Reveal data folder",
+                rune_kit::IconButtonVariant::Ghost,
+                {
+                    let path = snap.data_dir.clone();
+                    move |s, tx| s.reveal(tx, &path)
+                },
+            ))
+            .child(if kind.needs_init() && installed && !snap.data_ready {
+                Button::new("Initialize")
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press_tx(move |s: &mut ConiteApp, tx| s.initialize(kind, tx))
+                    .build(k)
+            } else if snap.data_ready && kind.needs_init() {
+                badge(k, "Initialized")
+            } else {
+                el()
+            }),
+    );
 
     if let ServiceStatus::Failed { message } = &snap.status {
         body = body.child(text(message.clone()).font(UI_SMALL).color(p.danger).wrap());
@@ -317,7 +350,7 @@ fn install(s: &ConiteApp, p: &Pal, k: &Kit, kind: ServiceKind, layers: &mut Vec<
                     .gap(2.0)
                     .child(text(kind.name().to_owned()).font(H2).color(p.text))
                     .child(
-                        text("Conite uses your platform's package manager, then detects the new executable.".to_owned())
+                        text("Conite installs it, then detects the new executable.".to_owned())
                             .font(UI_SMALL)
                             .color(p.muted)
                             .wrap(),
@@ -351,10 +384,17 @@ fn install(s: &ConiteApp, p: &Pal, k: &Kit, kind: ServiceKind, layers: &mut Vec<
                         .w_full()
                         .gap(5.0)
                         .child(
-                            text("Command".to_owned())
-                                .font(MICRO)
-                                .color(p.faint)
-                                .text_case(rune::TextCase::Uppercase),
+                            text(
+                                if plan.method == InstallMethod::Download {
+                                    "Download"
+                                } else {
+                                    "Command"
+                                }
+                                .to_owned(),
+                            )
+                            .font(MICRO)
+                            .color(p.faint)
+                            .text_case(rune::TextCase::Uppercase),
                         )
                         .child(code_block(p, &plan.display)),
                 )

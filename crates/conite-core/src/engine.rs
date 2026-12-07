@@ -1,6 +1,7 @@
 //! Conite's engine: configuration, site registry, service processes and their output.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -12,9 +13,11 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 
 use crate::config::{Appearance, Config, ServiceSettings, Site, now_secs};
-use crate::detect::{find_near, resolve_service_binary};
+use crate::detect::{find_binary_in, find_near, resolve_service_binary};
 use crate::framework::{Detection, detect};
-use crate::install::{InstallMethod, InstallPlan, InstallState, plan as install_plan};
+use crate::install::{
+    DownloadSpec, InstallMethod, InstallPlan, InstallState, plan as install_plan,
+};
 use crate::logs::{LogLine, Stream};
 use crate::paths::Paths;
 use crate::runtime::{RuntimeInfo, probe_runtimes};
@@ -36,6 +39,11 @@ pub enum CoreEvent {
     Install(ServiceKind),
     InstallLine(ServiceKind),
     Update(Result<Option<UpdateInfo>, String>),
+    UpdateProgress {
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    UpdateInstalled(Result<update::InstallOutcome, String>),
     Toast {
         message: String,
         error: bool,
@@ -302,10 +310,39 @@ impl Conite {
     /// Run the platform package manager for this service. The plan is shown in the Install
     /// dialog before this is called; nothing here runs without that explicit confirmation.
     pub fn install(&self, kind: ServiceKind) -> Result<(), String> {
-        if resolve_service_binary(&self.paths, &self.service_settings(kind)).is_some() {
+        let plan = install_plan(kind)?;
+        // A package-manager install has nothing to do when a binary already exists. A managed
+        // download is also the explicit "replace this executable with the official build" path,
+        // so allow it to run again (the Retry action in the install dialog).
+        if plan.download.is_none()
+            && resolve_service_binary(&self.paths, &self.service_settings(kind)).is_some()
+        {
             return Err(format!("{} is already installed.", kind.name()));
         }
+        self.run_install(kind, plan)
+    }
+
+    /// Install the vendor's portable build even when a system copy was detected. This is the
+    /// recovery path for a distro or package-manager binary that cannot initialize its data
+    /// directory; it replaces the executable setting with the managed copy.
+    pub fn install_managed(&self, kind: ServiceKind) -> Result<(), String> {
+        if self
+            .snapshot()
+            .iter()
+            .any(|service| service.kind == kind && service.running())
+        {
+            return Err(format!(
+                "Stop {} before installing the official build.",
+                kind.name()
+            ));
+        }
         let plan = install_plan(kind)?;
+        if plan.download.is_none() {
+            return Err(format!(
+                "An official portable build isn't available for {} on this platform.",
+                kind.name()
+            ));
+        }
         self.run_install(kind, plan)
     }
 
@@ -337,6 +374,10 @@ impl Conite {
             runtime.lines.push_back(plan.note.clone());
         }
         self.notify(CoreEvent::Install(kind));
+
+        if let Some(spec) = plan.download.clone() {
+            return self.run_download_install(kind, spec);
+        }
 
         let mut command = Command::new(&plan.command[0]);
         command.args(&plan.command[1..]);
@@ -402,6 +443,9 @@ impl Conite {
                     finish_install(&inner, &tx, &paths, &settings, kind, ok, message);
                 });
             }
+            InstallMethod::Download => unreachable!(
+                "a download plan returns from run_download_install before a command is spawned"
+            ),
             InstallMethod::Terminal => {
                 let _ = thread.spawn(move || {
                     let deadline = Instant::now() + Duration::from_secs(20 * 60);
@@ -456,6 +500,47 @@ impl Conite {
                     }
                 });
             }
+        }
+        Ok(())
+    }
+
+    /// Download an official portable archive, extract it and point the service at the result.
+    /// The archive stays out of the service start path; only the extracted folder is executed.
+    fn run_download_install(&self, kind: ServiceKind, spec: DownloadSpec) -> Result<(), String> {
+        let paths = self.paths.clone();
+        let settings = self.service_settings(kind);
+        let inner = Arc::clone(&self.inner);
+        let tx = self.tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("conite-download-{}", kind.slug()))
+            .spawn(
+                move || match fetch_service(kind, &paths, &spec, &inner, &tx) {
+                    Ok(binary) => {
+                        let binary = binary.to_string_lossy().into_owned();
+                        {
+                            let mut guard = lock(&inner);
+                            guard
+                                .config
+                                .services
+                                .entry(kind)
+                                .or_insert_with(|| ServiceSettings::new(kind))
+                                .binary = Some(binary.clone());
+                            let _ = guard.config.save(&paths);
+                        }
+                        record_install_line(&inner, &tx, kind, format!("Installed at {binary}"));
+                        let mut settings = settings;
+                        settings.binary = Some(binary);
+                        finish_install(&inner, &tx, &paths, &settings, kind, true, None);
+                    }
+                    Err(message) => {
+                        finish_install(&inner, &tx, &paths, &settings, kind, false, Some(message));
+                    }
+                },
+            );
+        if let Err(error) = spawned {
+            let message = format!("Could not start the download: {error}");
+            fail_install(&self.inner, &self.tx, kind, message.clone());
+            return Err(message);
         }
         Ok(())
     }
@@ -745,6 +830,28 @@ impl Conite {
         });
     }
 
+    /// Download, replace and (on Windows) hand off to the release package, off the UI thread.
+    pub fn install_update(&self, info: UpdateInfo) {
+        let inner = Arc::clone(&self.inner);
+        let tx = self.tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("conite-update".to_owned())
+            .spawn(move || {
+                let mut reported = 0u64;
+                let result = update::install(&info, &mut |downloaded, total| {
+                    let finished = total.is_some_and(|total| downloaded >= total);
+                    if downloaded == 0
+                        || finished
+                        || downloaded.saturating_sub(reported) >= 128 * 1024
+                    {
+                        reported = downloaded;
+                        notify(&inner, &tx, CoreEvent::UpdateProgress { downloaded, total });
+                    }
+                });
+                notify(&inner, &tx, CoreEvent::UpdateInstalled(result));
+            });
+    }
+
     pub fn refresh_runtimes(&self) {
         let tx = self.tx.clone();
         let inner = Arc::clone(&self.inner);
@@ -793,6 +900,25 @@ impl Conite {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let data = paths.service_data(kind);
+            // A previous failed first start can leave a half-written data directory that both
+            // initializers refuse to touch. It was never usable, so move it aside (never delete)
+            // and let the engine initialize a fresh one.
+            if !data_ready(kind, &data) && has_entries(&data) {
+                let stamp = Local::now().format("%Y%m%d-%H%M%S");
+                let backup = data.with_file_name(format!("{}-unfinished-{stamp}", kind.slug()));
+                if std::fs::rename(&data, &backup).is_ok() {
+                    record_log(
+                        &inner,
+                        &tx,
+                        kind,
+                        Stream::System,
+                        format!(
+                            "Moved an incomplete data directory to {} before re-initializing.",
+                            backup.display()
+                        ),
+                    );
+                }
+            }
             let _ = std::fs::create_dir_all(&data);
             let result = match kind {
                 ServiceKind::Mysql => init_mysql(&binary, &data),
@@ -938,13 +1064,20 @@ impl Conite {
                 if !mysql_ready(&data) {
                     return Err("The MySQL data directory is empty. Open service settings and choose Initialize first.".to_owned());
                 }
-                vec![
+                let mut args = Vec::new();
+                if let Some(basedir) = binary_basedir(&binary) {
+                    args.push(format!("--basedir={}", Paths::unix_style(&basedir)));
+                }
+                args.extend([
                     format!("--datadir={}", Paths::unix_style(&data)),
                     format!("--port={}", settings.port),
                     format!("--socket={}", Paths::unix_style(&run.join("mysql.sock"))),
                     format!("--pid-file={}", Paths::unix_style(&run.join("mysql.pid"))),
                     "--bind-address=127.0.0.1".to_owned(),
-                ]
+                ]);
+                #[cfg(windows)]
+                args.push("--console".to_owned());
+                args
             }
             ServiceKind::Postgres => {
                 if !postgres_ready(&data) {
@@ -1087,6 +1220,214 @@ fn spawn_install_reader<R: Read + Send + 'static>(
             }
         }
     })
+}
+
+/// Download, verify and extract one official service archive. Returns the executable to run.
+fn fetch_service(
+    kind: ServiceKind,
+    paths: &Paths,
+    spec: &DownloadSpec,
+    inner: &Arc<Mutex<Inner>>,
+    tx: &Sender<CoreEvent>,
+) -> Result<PathBuf, String> {
+    let downloads = paths.data_dir.join("downloads");
+    fs::create_dir_all(&downloads)
+        .map_err(|error| format!("Couldn't create {}: {error}", downloads.display()))?;
+    let archive = downloads.join(&spec.file);
+    record_install_line(
+        inner,
+        tx,
+        kind,
+        format!(
+            "Downloading {} {} from the vendor…",
+            kind.name(),
+            spec.version
+        ),
+    );
+
+    let mut bucket = u64::MAX;
+    let mut last_bytes = 0u64;
+    update::download(&spec.url, &archive, &mut |done, total| {
+        let report = match total.filter(|total| *total > 0) {
+            Some(total) => {
+                let percent = done.saturating_mul(100) / total;
+                let next = bucket == u64::MAX || percent / 10 != bucket / 10 || done >= total;
+                if next {
+                    bucket = percent;
+                }
+                next.then(|| {
+                    format!(
+                        "{} of {} ({}%)",
+                        human_size(done),
+                        human_size(total),
+                        percent
+                    )
+                })
+            }
+            None => {
+                let next =
+                    bucket == u64::MAX || done.saturating_sub(last_bytes) >= 16 * 1024 * 1024;
+                if next {
+                    last_bytes = done;
+                    bucket = 0;
+                }
+                next.then(|| human_size(done))
+            }
+        };
+        if let Some(report) = report {
+            record_install_line(inner, tx, kind, report);
+        }
+    })
+    .inspect_err(|_| {
+        let _ = fs::remove_file(&archive);
+    })?;
+
+    record_install_line(
+        inner,
+        tx,
+        kind,
+        "Verifying and extracting the archive…".to_owned(),
+    );
+    let staging = paths.bin_dir.join(format!(
+        ".{}-{}-staging-{}",
+        kind.slug(),
+        spec.version,
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&staging);
+    if let Err(error) = extract_zip(&archive, &staging) {
+        let _ = fs::remove_dir_all(&staging);
+        let _ = fs::remove_file(&archive);
+        return Err(error);
+    }
+    let found = find_binary_in(&staging, kind.binaries()).ok_or_else(|| {
+        let _ = fs::remove_dir_all(&staging);
+        let _ = fs::remove_file(&archive);
+        format!(
+            "The downloaded archive didn't contain {}.",
+            kind.binaries()
+                .first()
+                .copied()
+                .unwrap_or("the service executable")
+        )
+    })?;
+    let relative = found
+        .strip_prefix(&staging)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|_| {
+            PathBuf::from(
+                found
+                    .file_name()
+                    .unwrap_or_else(|| std::ffi::OsStr::new("service")),
+            )
+        });
+
+    let destination = paths
+        .bin_dir
+        .join(format!("{}-{}", kind.slug(), spec.version));
+    let displaced = if destination.exists() {
+        let old = paths.bin_dir.join(format!(
+            ".{}-{}-old-{}",
+            kind.slug(),
+            spec.version,
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&old);
+        fs::rename(&destination, &old).map_err(|error| {
+            let _ = fs::remove_dir_all(&staging);
+            format!(
+                "Couldn't replace the previous {} install: {error}",
+                kind.name()
+            )
+        })?;
+        Some(old)
+    } else {
+        None
+    };
+    if let Err(error) = fs::rename(&staging, &destination) {
+        if let Some(old) = &displaced {
+            let _ = fs::rename(old, &destination);
+        }
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!(
+            "Couldn't move the new {} install into place: {error}",
+            kind.name()
+        ));
+    }
+    if let Some(old) = displaced {
+        let _ = fs::remove_dir_all(old);
+    }
+    let _ = fs::remove_file(&archive);
+
+    let installed = destination.join(relative);
+    if !installed.is_file() {
+        return Err(format!(
+            "The new {} install is missing {}.",
+            kind.name(),
+            installed.display()
+        ));
+    }
+    Ok(installed)
+}
+
+fn extract_zip(archive: &Path, destination: &Path) -> Result<(), String> {
+    let file = fs::File::open(archive)
+        .map_err(|error| format!("Couldn't open the downloaded archive: {error}"))?;
+    let mut zip = zip::ZipArchive::new(file)
+        .map_err(|error| format!("The downloaded archive isn't a valid ZIP: {error}"))?;
+    fs::create_dir_all(destination)
+        .map_err(|error| format!("Couldn't create {}: {error}", destination.display()))?;
+    let mut unpacked = 0u64;
+    for index in 0..zip.len() {
+        let mut entry = zip
+            .by_index(index)
+            .map_err(|error| format!("The archive entry couldn't be read: {error}"))?;
+        unpacked = unpacked.saturating_add(entry.size());
+        if unpacked > 4 * 1024 * 1024 * 1024 {
+            return Err("The archive expands to more than 4 GB; refusing it.".to_owned());
+        }
+        let Some(relative) = entry.enclosed_name() else {
+            continue;
+        };
+        let path = destination.join(relative);
+        if entry.is_dir() {
+            fs::create_dir_all(&path)
+                .map_err(|error| format!("Couldn't create {}: {error}", path.display()))?;
+            continue;
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("Couldn't create {}: {error}", parent.display()))?;
+        }
+        let mut output = fs::File::create(&path)
+            .map_err(|error| format!("Couldn't write {}: {error}", path.display()))?;
+        std::io::copy(&mut entry, &mut output)
+            .map_err(|error| format!("Couldn't extract {}: {error}", path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if let Some(mode) = entry.unix_mode() {
+                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(mode));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn human_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let value = bytes as f64;
+    if value >= GB {
+        format!("{:.2} GB", value / GB)
+    } else if value >= MB {
+        format!("{:.1} MB", value / MB)
+    } else if value >= KB {
+        format!("{:.0} KB", value / KB)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 fn finish_install(
@@ -1333,6 +1674,21 @@ fn postgres_ready(data: &Path) -> bool {
     data.join("PG_VERSION").is_file()
 }
 
+fn has_entries(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false)
+}
+
+/// The install root MySQL expects beside its bin folder. Passing it explicitly matters for the
+/// managed Windows archive, where the working directory is Conite's data folder, not the vendor's.
+fn binary_basedir(binary: &Path) -> Option<PathBuf> {
+    binary
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+}
+
 fn data_ready(kind: ServiceKind, data: &Path) -> bool {
     match kind {
         ServiceKind::Mysql => mysql_ready(data),
@@ -1349,20 +1705,27 @@ fn init_mysql(binary: &Path, data: &Path) -> Result<String, String> {
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
         .unwrap_or_default();
+    let basedir = binary_basedir(binary);
     let output = if name.contains("maria") {
         let installer = find_near(binary, "mariadb-install-db")
             .or_else(|| find_near(binary, "mysql_install_db"))
             .ok_or_else(|| "mariadb-install-db was not found beside mariadbd.".to_owned())?;
-        Command::new(installer)
+        let mut command = Command::new(installer);
+        command
             .arg(format!("--datadir={}", Paths::unix_style(data)))
             .arg("--auth-root-authentication-method=normal")
-            .arg("--skip-test-db")
-            .output()
+            .arg("--skip-test-db");
+        if let Some(basedir) = &basedir {
+            command.arg(format!("--basedir={}", Paths::unix_style(basedir)));
+        }
+        command.output()
     } else {
-        Command::new(binary)
-            .arg(format!("--datadir={}", Paths::unix_style(data)))
-            .arg("--initialize-insecure")
-            .output()
+        let mut command = Command::new(binary);
+        command.arg(format!("--datadir={}", Paths::unix_style(data)));
+        if let Some(basedir) = &basedir {
+            command.arg(format!("--basedir={}", Paths::unix_style(basedir)));
+        }
+        command.arg("--initialize-insecure").output()
     }
     .map_err(|e| format!("Could not run the MySQL initializer: {e}"))?;
     let text = format!(

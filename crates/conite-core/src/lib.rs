@@ -3,6 +3,7 @@
 //! The crate is UI-free: it owns configuration, site detection and the service processes,
 //! and reports changes over a channel so any front end can drive it.
 
+pub mod catalog;
 pub mod config;
 pub mod detect;
 pub mod engine;

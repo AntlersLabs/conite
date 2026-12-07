@@ -13,7 +13,7 @@ use rune::{
     Color, Cx, El, Icon, Image, ImageCache, ScrollSpec, SurfaceFit, Tx, Waker, col, el, icon, row,
     text,
 };
-use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit};
+use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Progress};
 
 use rune_theme_opencode::icons as ic;
 
@@ -211,7 +211,9 @@ fn sidebar(s: &ConiteApp, p: &Pal, k: &Kit) -> El {
         .child(nav)
         .child(el().grow(1.0));
     if let Some(update) = &s.update {
-        sidebar = sidebar.child(update_card(p, k, update)).child(el().h(10.0));
+        sidebar = sidebar
+            .child(update_card(p, k, s, update))
+            .child(el().h(10.0));
     }
     sidebar
         .child(environment)
@@ -228,11 +230,37 @@ fn sidebar(s: &ConiteApp, p: &Pal, k: &Kit) -> El {
         .child(version)
 }
 
-fn update_card(p: &Pal, k: &Kit, update: &conite_core::UpdateInfo) -> El {
-    let download = if update.asset.is_some() {
-        "Download"
+fn update_card(p: &Pal, k: &Kit, s: &ConiteApp, update: &conite_core::UpdateInfo) -> El {
+    let installing = s.update_installing;
+    let action = if installing {
+        "Updating…"
+    } else if update.asset.is_some() {
+        "Update now"
     } else {
         "Open release"
+    };
+    let body = if installing {
+        col()
+            .w_full()
+            .gap(5.0)
+            .child(
+                Progress::new(update_fraction(s.update_progress))
+                    .show_value()
+                    .build(k),
+            )
+            .child(
+                text(update_progress_text(s.update_progress))
+                    .font(UI_SMALL)
+                    .color(p.muted)
+                    .wrap(),
+            )
+    } else {
+        col().w_full().child(
+            text("Installs in place and restarts Conite.".to_owned())
+                .font(UI_SMALL)
+                .color(p.muted)
+                .wrap(),
+        )
     };
     col()
         .key("update-card")
@@ -249,10 +277,17 @@ fn update_card(p: &Pal, k: &Kit, update: &conite_core::UpdateInfo) -> El {
                 .gap(6.0)
                 .child(dot(p.accent, 8.0))
                 .child(
-                    text("UPDATE AVAILABLE".to_owned())
-                        .font(MICRO)
-                        .color(p.accent)
-                        .text_case(rune::TextCase::Uppercase),
+                    text(
+                        if installing {
+                            "UPDATING"
+                        } else {
+                            "UPDATE AVAILABLE"
+                        }
+                        .to_owned(),
+                    )
+                    .font(MICRO)
+                    .color(p.accent)
+                    .text_case(rune::TextCase::Uppercase),
                 ),
         )
         .child(
@@ -260,21 +295,17 @@ fn update_card(p: &Pal, k: &Kit, update: &conite_core::UpdateInfo) -> El {
                 .font(UI_MED)
                 .color(p.text),
         )
-        .child(
-            text("Download the release from GitHub.".to_owned())
-                .font(UI_SMALL)
-                .color(p.muted)
-                .wrap(),
-        )
+        .child(body)
         .child(
             row()
                 .w_full()
                 .gap(4.0)
                 .child(
-                    Button::new(download)
+                    Button::new(action)
                         .variant(ButtonVariant::Submit)
                         .control_size(rune_kit::ControlSize::Small)
-                        .on_press_tx(|s: &mut ConiteApp, tx| s.download_update(tx))
+                        .disabled(installing)
+                        .on_press_tx(|s: &mut ConiteApp, tx| s.install_update(tx))
                         .build(k),
                 )
                 .child(
@@ -285,6 +316,40 @@ fn update_card(p: &Pal, k: &Kit, update: &conite_core::UpdateInfo) -> El {
                         .build(k),
                 ),
         )
+}
+
+/// A 0..1 fraction for the update progress bar, when the server sent a total.
+pub(crate) fn update_fraction(progress: Option<(u64, Option<u64>)>) -> Option<f32> {
+    let (done, total) = progress?;
+    let total = total.filter(|total| *total > 0)?;
+    Some((done as f32 / total as f32).clamp(0.0, 1.0))
+}
+
+/// The line under the update progress bar: bytes and percent when GitHub sends a length.
+pub(crate) fn update_progress_text(progress: Option<(u64, Option<u64>)>) -> String {
+    match progress {
+        Some((done, Some(total))) if total > 0 => format!(
+            "Downloading… {} of {} ({}%)",
+            update_size(done),
+            update_size(total),
+            done.saturating_mul(100) / total
+        ),
+        Some((done, _)) => format!("Downloading… {}", update_size(done)),
+        None => "Preparing the update…".to_owned(),
+    }
+}
+
+fn update_size(bytes: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    const KB: f64 = 1024.0;
+    let bytes = bytes as f64;
+    if bytes >= MB {
+        format!("{:.1} MB", bytes / MB)
+    } else if bytes >= KB {
+        format!("{:.0} KB", bytes / KB)
+    } else {
+        format!("{bytes:.0} B")
+    }
 }
 
 fn brand(s: &ConiteApp, p: &Pal) -> El {

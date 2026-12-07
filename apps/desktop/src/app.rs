@@ -6,7 +6,7 @@ use std::sync::mpsc::Receiver;
 
 use conite_core::{
     Appearance, Conite, CoreEvent, LogLine, RuntimeInfo, ServiceKind, ServiceSettings,
-    ServiceSnapshot, ServiceStatus, Settings, Site, UpdateInfo,
+    ServiceSnapshot, ServiceStatus, Settings, Site, UpdateInfo, update::InstallOutcome,
 };
 use rune::{Image, TextEdit, Tx};
 
@@ -101,6 +101,9 @@ pub struct ConiteApp {
     pub update_checking: bool,
     pub update_error: Option<String>,
     pub next_update_check: f64,
+    /// Bytes downloaded for the update in progress, and the server's total when known.
+    pub update_progress: Option<(u64, Option<u64>)>,
+    pub update_installing: bool,
 }
 
 impl ConiteApp {
@@ -134,6 +137,8 @@ impl ConiteApp {
             update_checking: false,
             update_error: None,
             next_update_check: 0.0,
+            update_progress: None,
+            update_installing: false,
         }
     }
 
@@ -445,6 +450,19 @@ impl ConiteApp {
         self.refresh_services();
     }
 
+    /// Replace a detected system executable with the vendor's portable build.
+    pub fn install_official(&mut self, kind: ServiceKind, tx: &mut Tx) {
+        match self.core.install_managed(kind) {
+            Ok(()) => self.toast(
+                format!("Downloading the official {} build…", kind.name()),
+                false,
+                tx.clock(),
+            ),
+            Err(err) => self.toast(err, true, tx.clock()),
+        }
+        self.refresh_services();
+    }
+
     pub fn initialize(&mut self, kind: ServiceKind, tx: &mut Tx) {
         match self.core.initialize(kind) {
             Ok(()) => self.toast(
@@ -501,11 +519,35 @@ impl ConiteApp {
         self.toast("Checking for updates…", false, tx.clock());
     }
 
-    pub fn download_update(&mut self, tx: &mut Tx) {
-        let Some(update) = &self.update else { return };
-        if let Err(err) = tx.open_url(&update.download_url) {
-            self.toast(err.to_string(), true, tx.clock());
+    /// Download and apply the update in place. AppImage and tar.gz builds are replaced and
+    /// relaunched; Windows hands off to the installer or a portable-exe helper.
+    pub fn install_update(&mut self, tx: &mut Tx) {
+        let Some(update) = self.update.clone() else {
+            return;
+        };
+        if self.update_installing {
+            return;
         }
+        if self
+            .services
+            .iter()
+            .any(|service| service.busy() || service.installing())
+        {
+            self.toast(
+                "Wait for the service operation to finish before updating.",
+                true,
+                tx.clock(),
+            );
+            return;
+        }
+        if update.asset.is_none() {
+            self.open_release(tx);
+            return;
+        }
+        self.update_installing = true;
+        self.update_progress = Some((0, None));
+        self.core.install_update(update);
+        self.toast("Downloading the update…", false, tx.clock());
     }
 
     pub fn open_release(&mut self, tx: &mut Tx) {
@@ -568,12 +610,51 @@ impl ConiteApp {
                                 now,
                             );
                         }
+                        if std::env::var_os("CONITE_UPDATE_ON_LAUNCH").is_some() {
+                            self.install_update(tx);
+                        }
                     }
                     Ok(None) => {
                         self.update = None;
                         self.update_error = None;
                     }
                     Err(err) => self.update_error = Some(err),
+                }
+            }
+            CoreEvent::UpdateProgress { downloaded, total } => {
+                self.update_progress = Some((downloaded, total));
+            }
+            CoreEvent::UpdateInstalled(result) => {
+                self.update_installing = false;
+                self.update_progress = None;
+                match result {
+                    Ok(InstallOutcome::Relaunch(path)) => {
+                        // The new process will autostart its services; the old ones must not
+                        // keep their ports.
+                        self.core.shutdown();
+                        match std::process::Command::new(&path).spawn() {
+                            Ok(_) => tx.quit(),
+                            Err(err) => self.toast(
+                                format!(
+                                    "The update was installed, but Conite couldn't restart: {err}"
+                                ),
+                                true,
+                                now,
+                            ),
+                        }
+                    }
+                    Ok(InstallOutcome::Handoff) => {
+                        // The helper waits for this process to exit, then installs and restarts.
+                        self.core.shutdown();
+                        tx.quit();
+                    }
+                    Ok(InstallOutcome::Manual(message)) => {
+                        self.toast(message, false, now);
+                        if let Some(update) = &self.update {
+                            let _ = tx.open_url(&update.page_url);
+                        }
+                    }
+                    Err(err) => self.toast(format!("Update failed: {err}"), true, now),
                 }
             }
             CoreEvent::Runtimes(runtimes) => self.runtimes = runtimes,
@@ -628,6 +709,7 @@ impl ConiteApp {
         if self.settings.check_updates
             && conite_core::update::configured()
             && !self.update_checking
+            && !self.update_installing
             && now >= self.next_update_check
         {
             self.update_checking = true;

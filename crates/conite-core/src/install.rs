@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "windows")]
+use crate::catalog;
 use crate::detect::find_on_path;
 use crate::service::ServiceKind;
 
@@ -15,6 +17,16 @@ pub enum InstallMethod {
     Direct,
     /// Open a terminal for the administrator password; the app watches for the binary.
     Terminal,
+    /// Download an official portable archive and extract it into Conite's managed folder.
+    Download,
+}
+
+/// A vendor-published archive Conite installs without a package manager.
+#[derive(Clone, Debug)]
+pub struct DownloadSpec {
+    pub url: String,
+    pub version: String,
+    pub file: String,
 }
 
 #[derive(Clone, Debug)]
@@ -29,6 +41,8 @@ pub struct InstallPlan {
     pub method: InstallMethod,
     pub admin: bool,
     pub note: String,
+    /// Present when Conite downloads and extracts the service itself.
+    pub download: Option<DownloadSpec>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,6 +211,7 @@ fn linux_plan(kind: ServiceKind) -> Result<InstallPlan, String> {
             method: InstallMethod::Direct,
             admin: true,
             note: "Your desktop will ask for administrator authentication, then Conite streams the package manager's output here.".to_owned(),
+            download: None,
         });
     }
 
@@ -212,6 +227,7 @@ fn linux_plan(kind: ServiceKind) -> Result<InstallPlan, String> {
             method: InstallMethod::Terminal,
             admin: true,
             note: "A terminal opens so you can enter your administrator password. Conite watches for the new binary and updates this window when it appears.".to_owned(),
+            download: None,
         });
     }
 
@@ -228,6 +244,7 @@ fn linux_plan(kind: ServiceKind) -> Result<InstallPlan, String> {
             method: InstallMethod::Direct,
             admin: true,
             note: "pkexec will ask for authentication; if no window appears, run the command below in a terminal.".to_owned(),
+            download: None,
         });
     }
 
@@ -424,6 +441,7 @@ fn mac_plan(kind: ServiceKind) -> Result<InstallPlan, String> {
         admin: false,
         note: "Homebrew installs into your user prefix; no administrator password is needed."
             .to_owned(),
+        download: None,
     })
 }
 
@@ -442,6 +460,27 @@ fn find_brew() -> Option<PathBuf> {
 
 #[cfg(target_os = "windows")]
 fn windows_plan(kind: ServiceKind) -> Result<InstallPlan, String> {
+    if let Some(release) = catalog::portable(kind) {
+        return Ok(InstallPlan {
+            manager: "Official build".to_owned(),
+            packages: vec![format!("v{}", release.version)],
+            command: Vec::new(),
+            display: release.url.to_owned(),
+            method: InstallMethod::Download,
+            admin: false,
+            note: format!(
+                "Conite downloads {} {} straight from the vendor's official archive, verifies the ZIP and extracts it into its managed folder. No administrator password is needed.",
+                kind.name(),
+                release.version
+            ),
+            download: Some(DownloadSpec {
+                url: release.url.to_owned(),
+                version: release.version.to_owned(),
+                file: release.file.to_owned(),
+            }),
+        });
+    }
+
     let winget = find_on_path("winget").ok_or_else(|| {
         "winget isn't available. Install App Installer from the Microsoft Store, then retry."
             .to_owned()
@@ -476,6 +515,7 @@ fn windows_plan(kind: ServiceKind) -> Result<InstallPlan, String> {
         method: InstallMethod::Direct,
         admin: false,
         note: "Windows may ask for administrator approval while the package installs.".to_owned(),
+        download: None,
     })
 }
 
@@ -512,6 +552,20 @@ mod tests {
         assert_eq!(Family::Debian.package(ServiceKind::Postgres), "postgresql");
         assert_eq!(Family::Arch.package(ServiceKind::Apache), "apache");
         assert_eq!(Family::Debian.package(ServiceKind::Apache), "apache2");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn every_windows_service_downloads_an_official_build() {
+        for kind in ServiceKind::ALL {
+            let plan = plan(kind).expect("a Windows install plan");
+            assert_eq!(plan.method, InstallMethod::Download);
+            assert!(!plan.admin, "a portable archive needs no elevation");
+            let download = plan.download.expect("a download");
+            assert!(download.url.starts_with("https://"));
+            assert!(download.url.ends_with(&download.file));
+            assert!(!download.version.is_empty());
+        }
     }
 
     #[cfg(target_os = "linux")]

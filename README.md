@@ -25,9 +25,12 @@ This is the **foundation milestone**. What works today:
   themes from the supplied design assets.
 - A real service supervisor: start, stop, restart, per-service ports, autostart,
   process-group shutdown, live stdout/stderr capture and log files.
-- An automatic Install button that runs the platform package manager: pacman, apt, dnf or
-  zypper on Linux; Homebrew on macOS; winget on Windows. The exact command is shown and
-  requires confirmation. On Linux desktops without a polkit agent, Conite opens a terminal
+- An automatic Install button. **Windows** downloads the vendor's official portable ZIP
+  (MySQL from Oracle's archive, PostgreSQL from EnterpriseDB, Redis from its GitHub
+  release, Nginx from nginx.org, Apache from Apache Lounge), verifies it and extracts it
+  into Conite's managed folder with no administrator prompt. **Linux** uses pacman, apt,
+  dnf or zypper; **macOS** uses Homebrew. The source, version and exact command are shown
+  before anything runs. On Linux desktops without a polkit agent, Conite opens a terminal
   so sudo can ask for the administrator password, then watches for the new binary.
 - Binary resolution in a documented order: an explicit path, then Conite's managed
   folder (`~/.local/share/conite/bin`), then the system `PATH`.
@@ -37,12 +40,12 @@ This is the **foundation milestone**. What works today:
 - Project detection for Laravel, Rails, Phoenix and Django, with framework versions read
   from the manifests the project already has.
 - Runtime discovery for PHP, Node.js, Ruby, Elixir and Python.
-- Automatic update checks against the project's GitHub Releases: on launch and every six
-  hours, the app shows a persistent Update card with a Download button that opens the exact
-  platform asset on GitHub.
+- Automatic updates from the project's GitHub Releases: on launch and every six hours the
+  app checks for a newer release. **Update now** downloads it with live progress, replaces
+  the AppImage or Linux binary atomically, or hands off to the Windows installer, then
+  restarts Conite. No browser and no manual download.
 
-Next up: managed portable binary downloads, per-site virtual hosts, database provisioning
-and one-click project creation.
+Next up: per-site virtual hosts, database provisioning and one-click project creation.
 
 ## Run it
 
@@ -90,10 +93,24 @@ Windows, and publishes:
 
 CI stamps the repository into the binary via `CONITE_GITHUB_REPO`. At launch and every six
 hours, the app asks GitHub for the latest release, compares it with its own version, and
-shows an Update card in the sidebar plus an Updates row in Settings. **Download** opens the
-best platform asset on GitHub — the AppImage on Linux, the setup installer on Windows — and
-falls back to the portable archive. Conite never replaces its own executable or runs an
-update without the user downloading and launching it.
+shows an Update card in the sidebar plus an Updates row in Settings. **Update now**
+downloads the asset that matches how this copy was installed and applies it:
+
+- **AppImage:** downloads to the AppImage's folder, verifies the length, makes it
+  executable, atomically replaces the running file and starts the new AppImage.
+- **Linux tar.gz:** extracts just the `conite` binary, replaces the running executable and
+  starts it.
+- **Windows setup install:** downloads `-setup.exe` and starts a hidden helper that waits for
+  Conite to exit, runs the installer silently, and launches the updated app.
+- **Windows portable exe:** a helper waits for exit, swaps the exe and relaunches it.
+
+The update runs only after the user presses **Update now**; nothing is downloaded in the
+background beyond the release metadata. The UI shows bytes, percentage and "will restart
+automatically". A read-only installation (a distro package, or an AppImage in `/opt`) falls
+back to opening the release page with a clear explanation.
+
+For unattended machines, set `CONITE_UPDATE_ON_LAUNCH=1` to apply an available update as
+soon as the check finds it. Running services stop when Conite restarts.
 
 AppImages may need FUSE on the host; if it is unavailable, run the AppImage with
 `--appimage-extract-and-run`. The tar.gz is there for systems that prefer an extracted
@@ -113,16 +130,27 @@ CONITE_GITHUB_REPO=your-user/conite cargo build --release -p conite
 
 ### Installing services
 
-The Install button is deliberately explicit: it shows the package manager, the package
-name, and the exact command before anything runs. Nothing is downloaded or installed
-silently.
+The Install button is deliberately explicit: it shows the source, version and exact
+command or URL before anything runs. Nothing is installed silently.
 
 - **Linux:** uses the distro package manager. If a polkit authentication agent is running,
   the install runs under `pkexec` and its output streams into the dialog. Otherwise Conite
   opens a terminal for the sudo password and watches the managed/system paths for the new
   executable.
 - **macOS:** runs Homebrew (`brew install …`) without administrator rights.
-- **Windows:** runs winget with the agreement flags, and Windows handles elevation.
+- **Windows:** downloads an official portable build and extracts it to
+  `%APPDATA%\conite\bin\<service>-<version>`, then pins that executable in the service
+  settings. No winget, no elevation, no system-wide install:
+  - MySQL 8.4.3 from `cdn.mysql.com/archives/mysql-8.4`
+  - PostgreSQL 17.2 from EnterpriseDB's Windows binaries
+  - Redis 5.0.14.1 from `tporadowski/redis`
+  - Nginx 1.27.3 from `nginx.org/download`
+  - Apache 2.4.71 from Apache Lounge
+
+  The previous `winget` plan remains only as a fallback if a catalog entry is unavailable.
+  If a system package is already detected but cannot initialize its data directory, the
+  service's **Official build → Install** action downloads the vendor build and pins it
+  without touching the system package.
 
 Databases initialize automatically on their first start: Conite runs `mysqld
 --initialize-insecure`, `mariadb-install-db` or `initdb` against its own data directory,
@@ -140,9 +168,11 @@ cargo test --workspace
 
 The suite covers the parts that must not lie: framework detection for the four target
 frameworks, the site registry, the installer state machine against fake plans (success,
-failure, exit code and binary discovery), and a real supervisor round trip against a fake
+failure, exit code and binary discovery), a real supervisor round trip against a fake
 service (start, status, stdout/stderr capture, log-file formatting, graceful stop, and the
-actionable "not installed" error). The UI is checked the way Rune intends: render each
+actionable "not installed" error), first-start MySQL initialization, and local HTTP round
+trips of the updater's AppImage/tar replacement and the portable ZIP
+download/extract/select path. The UI is checked the way Rune intends: render each
 scene headlessly to a PNG and inspect it.
 
 ## Where things live

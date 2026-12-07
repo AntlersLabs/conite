@@ -14,12 +14,12 @@ use conite_ui::style::{
 };
 use conite_ui::themes;
 use rune::{El, Icon, ScrollSpec, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButtonVariant, Kit, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButtonVariant, Kit, Progress, Switch};
 use rune_theme_opencode::icons as ic;
 
 use super::{
     action_button, framework_brand, icon_action, runtime_brand, service_brand, status_color,
-    status_widget,
+    status_widget, update_fraction, update_progress_text,
 };
 use crate::app::{ConiteApp, Page, ServiceFilter, duration};
 
@@ -1406,6 +1406,8 @@ pub fn settings(s: &ConiteApp, p: &Pal, k: &Kit, dark: bool) -> El {
         ("Automatic checks are off.".to_owned(), p.faint)
     } else if checking {
         ("Checking GitHub for a newer release…".to_owned(), p.muted)
+    } else if s.update_installing {
+        (update_progress_text(s.update_progress), p.accent)
     } else if let Some(update) = &s.update {
         (format!("Conite {} is available.", update.version), p.accent)
     } else if let Some(error) = &s.update_error {
@@ -1422,17 +1424,20 @@ pub fn settings(s: &ConiteApp, p: &Pal, k: &Kit, dark: bool) -> El {
             .build(k),
     );
     if let Some(update) = &s.update {
-        let download = if update.asset.is_some() {
-            "Download update"
+        let action = if s.update_installing {
+            "Updating…"
+        } else if update.asset.is_some() {
+            "Update now"
         } else {
             "Open release"
         };
         update_actions = update_actions
             .child(
-                Button::new(download)
+                Button::new(action)
                     .variant(ButtonVariant::Submit)
                     .control_size(ControlSize::Small)
-                    .on_press_tx(|s: &mut ConiteApp, tx| s.download_update(tx))
+                    .disabled(s.update_installing)
+                    .on_press_tx(|s: &mut ConiteApp, tx| s.install_update(tx))
                     .build(k),
             )
             .child(
@@ -1443,7 +1448,7 @@ pub fn settings(s: &ConiteApp, p: &Pal, k: &Kit, dark: bool) -> El {
                     .build(k),
             );
     }
-    let updates = card(p)
+    let mut updates = card(p)
         .w_full()
         .padding(18.0)
         .gap(14.0)
@@ -1460,7 +1465,7 @@ pub fn settings(s: &ConiteApp, p: &Pal, k: &Kit, dark: bool) -> El {
                         .child(text("Check for updates automatically".to_owned()).font(UI_MED).color(p.text))
                         .child(
                             text(format!(
-                                "Conite asks GitHub when it opens and every six hours. Current version {}.",
+                                "Conite asks GitHub when it opens and every six hours, installs an update in place and restarts. Current version {}.",
                                 env!("CARGO_PKG_VERSION")
                             ))
                             .font(UI_SMALL)
@@ -1498,6 +1503,26 @@ pub fn settings(s: &ConiteApp, p: &Pal, k: &Kit, dark: bool) -> El {
             .font(CODE_SMALL)
             .color(p.faint),
         );
+
+    if s.update_installing {
+        updates = updates.child(
+            col()
+                .w_full()
+                .gap(5.0)
+                .child(
+                    Progress::new(update_fraction(s.update_progress))
+                        .show_value()
+                        .build(k),
+                )
+                .child(
+                    text(
+                        "Conite will restart automatically when the update is in place.".to_owned(),
+                    )
+                    .font(UI_SMALL)
+                    .color(p.muted),
+                ),
+        );
+    }
 
     let about = card(p)
         .w_full()

@@ -6,7 +6,7 @@ mod app;
 mod view;
 
 use app::{ConiteApp, Page};
-use conite_core::ServiceKind;
+use conite_core::{ServiceKind, UpdateInfo};
 use rune::{App, AppSpec};
 
 /// Inter carries the UI; CommitMono carries paths, ports and logs. Both ship beside the binary.
@@ -44,6 +44,20 @@ static SCENES: &[Scene] = &[
     ("install", |s| {
         s.page = Page::Services;
         s.open_install(ServiceKind::Mysql);
+    }),
+    ("update", |s| {
+        s.update = Some(UpdateInfo {
+            version: "0.1.3".to_owned(),
+            tag: "v0.1.3".to_owned(),
+            title: "Conite 0.1.3".to_owned(),
+            notes: "In-app updates.".to_owned(),
+            page_url: "https://github.com/AntlersLabs/conite/releases".to_owned(),
+            download_url: "https://github.com/AntlersLabs/conite/releases".to_owned(),
+            asset: Some("conite-0.1.3-linux-x86_64.AppImage".to_owned()),
+            published_at: None,
+        });
+        s.update_installing = true;
+        s.update_progress = Some((4_400_000, Some(15_700_000)));
     }),
 ];
 

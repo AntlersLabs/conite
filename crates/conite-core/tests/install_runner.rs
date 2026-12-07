@@ -53,6 +53,7 @@ fn a_direct_plan_installs_and_reports_done() {
         method: InstallMethod::Direct,
         admin: false,
         note: "test plan".to_owned(),
+        download: None,
     };
 
     let (conite, _events) = Conite::open_at(paths);
@@ -96,6 +97,7 @@ fn a_terminal_plan_finishes_when_the_binary_appears() {
         method: InstallMethod::Terminal,
         admin: true,
         note: "test terminal plan".to_owned(),
+        download: None,
     };
 
     let (conite, _events) = Conite::open_at(paths);
@@ -126,6 +128,7 @@ fn a_failed_plan_reports_the_exit_code() {
         method: InstallMethod::Direct,
         admin: false,
         note: "test plan".to_owned(),
+        download: None,
     };
 
     let (conite, _events) = Conite::open_at(paths);

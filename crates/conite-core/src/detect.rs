@@ -293,6 +293,14 @@ fn version_key(path: &Path) -> Vec<u32> {
 /// Managed binaries are laid out like the upstream archive: bin/mysql/bin/mysqld,
 /// bin/postgres/bin/postgres, bin/redis/redis-server, and so on. Search a few levels deep so a
 /// versioned folder still resolves.
+/// Find a service executable anywhere under a freshly extracted archive, before it is moved
+/// into the managed folder.
+pub fn find_binary_in(dir: &Path, names: &[&str]) -> Option<PathBuf> {
+    names
+        .iter()
+        .find_map(|name| candidate(dir, name).or_else(|| walk(dir, name, 0, 8)))
+}
+
 pub fn find_managed(paths: &Paths, names: &[&str]) -> Option<PathBuf> {
     for name in names {
         if let Some(flat) = candidate(&paths.bin_dir, name) {

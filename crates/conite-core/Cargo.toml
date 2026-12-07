@@ -9,11 +9,14 @@ description = "Conite's local service supervisor, project detection and configur
 
 [dependencies]
 chrono.workspace = true
+flate2 = "1"
 dirs.workspace = true
 semver = "1"
 serde.workspace = true
 serde_json.workspace = true
+tar = "0.4"
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
