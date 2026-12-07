@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "conite"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "conite-core",
  "conite-ui",
@@ -638,7 +638,7 @@ dependencies = [
 
 [[package]]
 name = "conite-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "dirs",
@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "conite-ui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "rune",
  "rune-kit",
