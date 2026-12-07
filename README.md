@@ -82,14 +82,21 @@ git push origin v0.2.0
 The workflow refuses a tag that doesn't match `Cargo.toml`, builds on Ubuntu 22.04 and
 Windows, and publishes:
 
-- `conite-<version>-linux-x86_64.tar.gz`
-- `conite-<version>-windows-x86_64.zip`
+- `conite-<version>-linux-x86_64.AppImage` (primary Linux build)
+- `conite-<version>-linux-x86_64.tar.gz` (portable fallback)
+- `conite-<version>-windows-x86_64-setup.exe` (per-user installer, no admin prompt)
+- `conite-<version>-windows-x86_64.exe` (portable single executable)
 
 CI stamps the repository into the binary via `CONITE_GITHUB_REPO`. At launch and every six
 hours, the app asks GitHub for the latest release, compares it with its own version, and
 shows an Update card in the sidebar plus an Updates row in Settings. **Download** opens the
-exact platform asset on GitHub; Conite never replaces its own executable or runs an update
-without the user downloading and launching it.
+best platform asset on GitHub — the AppImage on Linux, the setup installer on Windows — and
+falls back to the portable archive. Conite never replaces its own executable or runs an
+update without the user downloading and launching it.
+
+AppImages may need FUSE on the host; if it is unavailable, run the AppImage with
+`--appimage-extract-and-run`. The tar.gz is there for systems that prefer an extracted
+binary.
 
 Both release targets are x86_64. Linux needs a Vulkan-capable driver (or the CPU fallback),
 the usual X11/Wayland libraries, and OpenSSL 3; Windows needs the standard MSVC runtime.
@@ -149,6 +156,7 @@ preferences.
 ```
 conite/
 ├── apps/desktop/                 # the Rune application: window, pages and dialogs
+│   ├── packaging/                # AppImage entrypoint/desktop file and Inno Setup script
 │   ├── assets/fonts/             # Inter (UI) and CommitMono (code, paths, logs)
 │   └── src/
 │       ├── app.rs                # app state, event pump and user actions

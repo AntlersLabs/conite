@@ -1,6 +1,7 @@
 /target
 /dist
 *.png
+!apps/desktop/assets/conite.png
 .DS_Store
 .env
 .env.*

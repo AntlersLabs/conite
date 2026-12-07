@@ -49,7 +49,7 @@ jobs:
         run: cargo test -p conite-core
       - name: Build
         run: cargo build --release -p conite
-      - name: Package
+      - name: Package tar.gz and AppImage
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           NAME="conite-${VERSION}-linux-x86_64"
@@ -57,10 +57,28 @@ jobs:
           cp target/release/conite "dist/$NAME/"
           cp README.md LICENSE LICENSE.opencode-rune apps/desktop/assets/conite.svg "dist/$NAME/"
           tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+
+          APPDIR="$RUNNER_TEMP/Conite.AppDir"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/icons/hicolor/512x512/apps"
+          cp target/release/conite "$APPDIR/usr/bin/conite"
+          cp apps/desktop/assets/conite.png "$APPDIR/conite.png"
+          cp apps/desktop/assets/conite.png "$APPDIR/.DirIcon"
+          cp apps/desktop/assets/conite.png "$APPDIR/usr/share/icons/hicolor/512x512/apps/conite.png"
+          cp apps/desktop/packaging/dev.conite.Conite.desktop "$APPDIR/"
+          cp apps/desktop/packaging/AppRun "$APPDIR/AppRun"
+          chmod +x "$APPDIR/AppRun"
+
+          curl -L --fail -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$RUNNER_TEMP/appimagetool" \
+            "$APPDIR" "dist/conite-${VERSION}-linux-x86_64.AppImage"
       - uses: actions/upload-artifact@v4
         with:
           name: linux-x86_64
-          path: dist/*.tar.gz
+          path: |
+            dist/*.AppImage
+            dist/*.tar.gz
           if-no-files-found: error
 
   windows:
@@ -83,19 +101,30 @@ jobs:
         run: cargo test -p conite-core
       - name: Build
         run: cargo build --release -p conite
-      - name: Package
+      - name: Package portable exe and installer
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          $name = "conite-$version-windows-x86_64"
-          New-Item -ItemType Directory -Force "dist/$name" | Out-Null
-          Copy-Item target/release/conite.exe "dist/$name/"
-          Copy-Item README.md, LICENSE, LICENSE.opencode-rune, apps/desktop/assets/conite.svg "dist/$name/"
-          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/conite.exe "dist/conite-$version-windows-x86_64.exe"
+
+          if (-not (Get-Command iscc.exe -ErrorAction SilentlyContinue)) {
+            choco install innosetup --no-progress -y
+          }
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe" |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $iscc) { throw "Inno Setup's ISCC.exe was not found" }
+
+          $sourceRoot = (Get-Location).Path
+          & $iscc "/DMyAppVersion=$version" "/DSourceRoot=$sourceRoot" "apps\desktop\packaging\conite.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x86_64
-          path: dist/*.zip
+          path: dist/*windows*
           if-no-files-found: error
 
   release:

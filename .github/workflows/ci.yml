@@ -38,3 +38,24 @@ jobs:
         run: cargo test -p conite-core
       - name: App compiles
         run: cargo check -p conite
+      - name: Validate Windows installer script
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $placeholder = $false
+          if (-not (Test-Path "target/release/conite.exe")) {
+            New-Item -ItemType Directory -Force target/release | Out-Null
+            Copy-Item "$env:WINDIR\System32\notepad.exe" target/release/conite.exe
+            $placeholder = $true
+          }
+          choco install innosetup --no-progress -y
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe" |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $iscc) { throw "Inno Setup's ISCC.exe was not found" }
+          $sourceRoot = (Get-Location).Path
+          & $iscc "/DMyAppVersion=0.0.0" "/DSourceRoot=$sourceRoot" "apps\desktop\packaging\conite.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup validation failed" }
+          if ($placeholder) { Remove-Item target/release/conite.exe }

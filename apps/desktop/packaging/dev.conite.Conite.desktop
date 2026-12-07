@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Conite
+Comment=Local development environment for Laravel, Rails, Phoenix and Django
+Exec=conite
+Icon=conite
+Terminal=false
+Categories=Development;
+StartupWMClass=Conite

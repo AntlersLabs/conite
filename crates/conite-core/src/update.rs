@@ -155,6 +155,38 @@ fn parse_release(body: &str, current: &str) -> Result<Option<UpdateInfo>, String
     }))
 }
 
+/// Lower wins. Installers and native bundles come before portable archives.
+fn preference(name: &str) -> u8 {
+    let name = name.to_lowercase();
+    if cfg!(windows) {
+        if name.ends_with("-setup.exe") || (name.contains("setup") && name.ends_with(".exe")) {
+            0
+        } else if name.ends_with(".msi") {
+            1
+        } else if name.ends_with(".exe") {
+            2
+        } else if name.ends_with(".zip") {
+            3
+        } else {
+            9
+        }
+    } else if cfg!(target_os = "macos") {
+        if name.ends_with(".dmg") {
+            0
+        } else if name.ends_with(".tar.gz") {
+            1
+        } else {
+            9
+        }
+    } else if name.ends_with(".appimage") {
+        0
+    } else if name.ends_with(".tar.gz") {
+        1
+    } else {
+        9
+    }
+}
+
 fn choose_asset(assets: &[Asset]) -> Option<Asset> {
     let os = if cfg!(windows) {
         "windows"
@@ -183,13 +215,14 @@ fn choose_asset(assets: &[Asset]) -> Option<Asset> {
         .iter()
         .any(|extension| name.ends_with(extension))
     };
-    let platform: Vec<&Asset> = assets
+    let mut platform: Vec<&Asset> = assets
         .iter()
         .filter(|asset| {
             let name = asset.name.to_lowercase();
             name.contains(os) && downloadable(&name)
         })
         .collect();
+    platform.sort_by_key(|asset| preference(&asset.name));
     let exact = platform.iter().find(|asset| {
         if arch.is_empty() {
             return true;
@@ -219,8 +252,10 @@ mod tests {
         "prerelease": false,
         "assets": [
             {"name":"conite-0.2.0-linux-x86_64.tar.gz","browser_download_url":"https://example.test/linux.tar.gz"},
-            {"name":"conite-0.2.0-windows-x86_64.zip","browser_download_url":"https://example.test/windows.zip"},
-            {"name":"conite-0.2.0-macos-aarch64.tar.gz","browser_download_url":"https://example.test/macos.tar.gz"}
+            {"name":"conite-0.2.0-linux-x86_64.AppImage","browser_download_url":"https://example.test/linux.AppImage"},
+            {"name":"conite-0.2.0-windows-x86_64.exe","browser_download_url":"https://example.test/windows.exe"},
+            {"name":"conite-0.2.0-windows-x86_64-setup.exe","browser_download_url":"https://example.test/windows-setup.exe"},
+            {"name":"conite-0.2.0-macos-aarch64.dmg","browser_download_url":"https://example.test/macos.dmg"}
         ]
     }"#;
 
@@ -268,10 +303,19 @@ mod tests {
         let name = asset.name.to_lowercase();
         if cfg!(windows) {
             assert!(name.contains("windows"));
+            assert!(
+                name.contains("setup"),
+                "the installer wins on Windows: {name}"
+            );
         } else if cfg!(target_os = "macos") {
             assert!(name.contains("macos"));
+            assert!(name.ends_with(".dmg"), "the dmg wins on macOS: {name}");
         } else {
             assert!(name.contains("linux"));
+            assert!(
+                name.ends_with(".appimage"),
+                "the AppImage wins on Linux: {name}"
+            );
         }
     }
 }
