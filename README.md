@@ -36,6 +36,9 @@ This is the **foundation milestone**. What works today:
   folder (`~/.local/share/conite/bin`), then the system `PATH`.
 - Automatic first-start setup for MySQL/MariaDB and PostgreSQL: the data directory is
   initialized, then the service starts, from the same Start button.
+- A live **Resources** page: per-service RAM, CPU and process count, three-minute memory
+  sparklines, and system-wide memory pressure. Sampling includes each service's whole
+  process tree and runs every two seconds only while something is running.
 - Generated, self-contained Nginx and Apache configurations.
 - Project detection for Laravel, Rails, Phoenix and Django, with framework versions read
   from the manifests the project already has.
@@ -174,9 +177,9 @@ The suite covers the parts that must not lie: framework detection for the four t
 frameworks, the site registry, the installer state machine against fake plans (success,
 failure, exit code and binary discovery), a real supervisor round trip against a fake
 service (start, status, stdout/stderr capture, log-file formatting, graceful stop, and the
-actionable "not installed" error), first-start MySQL initialization, and local HTTP round
-trips of the updater's AppImage/tar replacement and the portable ZIP
-download/extract/select path. The UI is checked the way Rune intends: render each
+actionable "not installed" error), first-start MySQL initialization, live resource
+sampling against a real fake service process, and local HTTP round trips of the updater's
+AppImage/tar replacement and the portable ZIP download/extract/select path. The UI is checked the way Rune intends: render each
 scene headlessly to a PNG and inspect it.
 
 ## Where things live

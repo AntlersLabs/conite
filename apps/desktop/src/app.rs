@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
 use conite_core::{
-    Appearance, Conite, CoreEvent, LogLine, RuntimeInfo, ServiceKind, ServiceSettings,
-    ServiceSnapshot, ServiceStatus, Settings, Site, UpdateInfo, update::InstallOutcome,
+    Appearance, Conite, CoreEvent, LogLine, ResourceSnapshot, RuntimeInfo, ServiceKind,
+    ServiceSettings, ServiceSnapshot, ServiceStatus, Settings, Site, UpdateInfo,
+    update::InstallOutcome,
 };
 use rune::{Image, TextEdit, Tx};
 
@@ -14,6 +15,7 @@ use rune::{Image, TextEdit, Tx};
 pub enum Page {
     Overview,
     Services,
+    Resources,
     Sites,
     Runtimes,
     Logs,
@@ -25,6 +27,7 @@ impl Page {
         match self {
             Page::Overview => "Overview",
             Page::Services => "Services",
+            Page::Resources => "Resources",
             Page::Sites => "Sites",
             Page::Runtimes => "Runtimes",
             Page::Logs => "Logs",
@@ -36,6 +39,7 @@ impl Page {
         match self {
             Page::Overview => "Your local stack at a glance.",
             Page::Services => "Start, stop and inspect the engines behind your projects.",
+            Page::Resources => "Live CPU and memory for every service.",
             Page::Sites => "Projects Conite has discovered on this machine.",
             Page::Runtimes => "The language toolchains your projects can use.",
             Page::Logs => "Live output from every service.",
@@ -55,6 +59,12 @@ pub struct Toast {
     pub message: String,
     pub error: bool,
     pub until: f64,
+}
+
+/// One two-second sample used by the Resources page sparklines.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ResourcePoint {
+    pub memory: u64,
 }
 
 pub struct AddSiteForm {
@@ -83,6 +93,8 @@ pub struct ConiteApp {
     pub events: Receiver<CoreEvent>,
     pub page: Page,
     pub services: Vec<ServiceSnapshot>,
+    pub resources: ResourceSnapshot,
+    pub resource_history: BTreeMap<ServiceKind, VecDeque<ResourcePoint>>,
     pub sites: Vec<Site>,
     pub settings: Settings,
     pub logs: BTreeMap<ServiceKind, VecDeque<LogLine>>,
@@ -121,6 +133,8 @@ impl ConiteApp {
             events,
             page: Page::Overview,
             services,
+            resources: ResourceSnapshot::default(),
+            resource_history: BTreeMap::new(),
             sites,
             settings,
             logs,
@@ -156,6 +170,22 @@ impl ConiteApp {
 
     pub fn refresh_services(&mut self) {
         self.services = self.core.snapshot();
+    }
+
+    /// A stopped service starts a fresh sparkline when it next runs.
+    fn clear_stopped_history(&mut self) {
+        let stopped: Vec<ServiceKind> = self
+            .services
+            .iter()
+            .filter(|service| service.stopped())
+            .map(|service| service.kind)
+            .collect();
+        for kind in stopped {
+            self.resource_history.remove(&kind);
+        }
+        if self.services.iter().all(|service| !service.running()) {
+            self.resources = ResourceSnapshot::default();
+        }
     }
 
     pub fn refresh_sites(&mut self) {
@@ -571,7 +601,10 @@ impl ConiteApp {
 
     pub fn apply(&mut self, event: CoreEvent, now: f64, tx: &mut Tx) {
         match event {
-            CoreEvent::Service(_) => self.refresh_services(),
+            CoreEvent::Service(_) => {
+                self.refresh_services();
+                self.clear_stopped_history();
+            }
             CoreEvent::Log(line) => {
                 let lines = self.logs.entry(line.service).or_default();
                 lines.push_back(line);
@@ -656,6 +689,21 @@ impl ConiteApp {
                     }
                     Err(err) => self.toast(format!("Update failed: {err}"), true, now),
                 }
+            }
+            CoreEvent::Resources(snapshot) => {
+                if snapshot.services.is_empty() {
+                    self.resource_history.clear();
+                }
+                for service in &snapshot.services {
+                    let history = self.resource_history.entry(service.kind).or_default();
+                    history.push_back(ResourcePoint {
+                        memory: service.memory,
+                    });
+                    while history.len() > 90 {
+                        history.pop_front();
+                    }
+                }
+                self.resources = snapshot;
             }
             CoreEvent::Runtimes(runtimes) => self.runtimes = runtimes,
             CoreEvent::Toast { message, error } => self.toast(message, error, now),

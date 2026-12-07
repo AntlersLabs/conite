@@ -1,8 +1,10 @@
-//! The six dashboard pages.
+//! The dashboard pages.
+
+use std::collections::VecDeque;
 
 use conite_core::{
-    Appearance, Category, InstallState, RuntimeInfo, ServiceKind, ServiceSnapshot, ServiceStatus,
-    Site,
+    Appearance, Category, InstallState, RuntimeInfo, ServiceKind, ServiceResource, ServiceSnapshot,
+    ServiceStatus, Site,
 };
 use conite_ui::brands;
 use conite_ui::components::{
@@ -13,7 +15,7 @@ use conite_ui::style::{
     BODY, CODE, CODE_SMALL, FIGURE, H1, H3, MICRO, PAGE_PAD, UI, UI_MED, UI_SMALL,
 };
 use conite_ui::themes;
-use rune::{El, Icon, ScrollSpec, col, el, icon, row, text};
+use rune::{Color, El, Icon, ScrollSpec, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButtonVariant, Kit, Progress, Switch};
 use rune_theme_opencode::icons as ic;
 
@@ -21,7 +23,7 @@ use super::{
     action_button, framework_brand, icon_action, runtime_brand, service_brand, status_color,
     status_widget, update_fraction, update_progress_text,
 };
-use crate::app::{ConiteApp, Page, ServiceFilter, duration};
+use crate::app::{ConiteApp, Page, ResourcePoint, ServiceFilter, duration};
 
 // ---------------------------------------------------------------------------
 // Overview
@@ -169,6 +171,298 @@ pub fn overview(s: &ConiteApp, p: &Pal, k: &Kit, dark: bool) -> El {
         );
 
     scroll_page(vec![hero, stats, services, first_row, second_row, lower])
+}
+
+// ---------------------------------------------------------------------------
+// Resources
+// ---------------------------------------------------------------------------
+
+pub fn resources(s: &ConiteApp, p: &Pal, k: &Kit, dark: bool) -> El {
+    let sampled = &s.resources.services;
+    if sampled.is_empty() {
+        return scroll_page(vec![empty(
+            p,
+            &conite_ui::icons::RESOURCES,
+            "Nothing to measure yet",
+            "Start a service to see live CPU and memory. If nothing is installed, open Services and install one first.",
+            Some(action_button(
+                k,
+                "Open Services",
+                ButtonVariant::Outline,
+                Some(&ic::SERVER),
+                |s, _tx| s.page = Page::Services,
+            )),
+        )]);
+    }
+
+    let service_memory: u64 = s.resources.services.iter().map(|r| r.memory).sum();
+    let service_cpu: f32 = s.resources.services.iter().map(|r| r.cpu).sum();
+    let processes: usize = s.resources.services.iter().map(|r| r.processes).sum();
+    let total = s.resources.system_memory_total;
+    let used = s.resources.system_memory_used;
+    let system_fraction = (total > 0).then(|| (used as f32 / total as f32).clamp(0.0, 1.0));
+    let service_percent = if total > 0 {
+        format!(
+            "{:.1}% of system RAM",
+            service_memory as f64 * 100.0 / total as f64
+        )
+    } else {
+        "sampling…".to_owned()
+    };
+    let system_memory = if total > 0 {
+        format!("of {} used", bytes(total))
+    } else {
+        "sampling…".to_owned()
+    };
+
+    let stats = row()
+        .w_full()
+        .gap(12.0)
+        .child(resource_stat(
+            p,
+            &ic::ARCHIVE,
+            "System memory",
+            &if total > 0 {
+                bytes(used)
+            } else {
+                "Sampling…".to_owned()
+            },
+            &system_memory,
+        ))
+        .child(resource_stat(
+            p,
+            &ic::SERVER,
+            "Service memory",
+            &bytes(service_memory),
+            &service_percent,
+        ))
+        .child(resource_stat(
+            p,
+            &conite_ui::icons::RESOURCES,
+            "Service CPU",
+            &cpu_value(service_cpu),
+            &format!("across {processes} processes"),
+        ))
+        .child(resource_stat(
+            p,
+            &ic::OUTLINE_ROTATE_CLOCKWISE,
+            "System CPU",
+            &cpu_value(s.resources.system_cpu),
+            "all processes",
+        ));
+
+    let pressure = card(p)
+        .w_full()
+        .padding(16.0)
+        .gap(9.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(10.0)
+                .child(text("Memory pressure".to_owned()).font(UI_MED).color(p.text))
+                .child(el().grow(1.0))
+                .child(
+                    text(format!("{} / {}", bytes(used), bytes(total)))
+                        .font(CODE_SMALL)
+                        .color(p.muted),
+                ),
+        )
+        .child(Progress::new(system_fraction).build(k))
+        .child(
+            text(
+                "System RAM used by every process on this machine. Service memory is the share Conite started."
+                    .to_owned(),
+            )
+            .font(UI_SMALL)
+            .color(p.faint)
+            .wrap(),
+        );
+
+    let mut table = card(p)
+        .w_full()
+        .padding(18.0)
+        .gap(0.0)
+        .child(section(
+            p,
+            "Services",
+            Some(&format!("{} running · sampled every 2s", sampled.len())),
+            None,
+        ))
+        .child(el().h(12.0))
+        .child(resource_header(p));
+    for (index, service) in sampled.iter().enumerate() {
+        if index > 0 {
+            table = table.child(el().w_full().h(1.0).fill(p.border));
+        }
+        table = table.child(resource_row(s, p, dark, service));
+    }
+    table = table.child(el().h(14.0)).child(
+        text(
+            "CPU is the combined load of the service's whole process tree and can exceed 100% on a multi-core machine. Sparklines cover the last three minutes."
+                .to_owned(),
+        )
+        .font(UI_SMALL)
+        .color(p.faint)
+        .wrap(),
+    );
+
+    scroll_page(vec![stats, pressure, table])
+}
+
+fn resource_stat(p: &Pal, glyph: &'static Icon, label: &str, value: &str, detail: &str) -> El {
+    card(p)
+        .grow(1.0)
+        .padding(15.0)
+        .gap(5.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(7.0)
+                .child(icon(glyph, 13.0).color(p.icon_muted))
+                .child(
+                    text(label.to_owned())
+                        .font(MICRO)
+                        .color(p.faint)
+                        .text_case(rune::TextCase::Uppercase),
+                ),
+        )
+        .child(text(value.to_owned()).font(FIGURE).color(p.text))
+        .child(text(detail.to_owned()).font(UI_SMALL).color(p.muted).wrap())
+}
+
+fn resource_header(p: &Pal) -> El {
+    row()
+        .w_full()
+        .px(4.0)
+        .pb(4.0)
+        .gap(12.0)
+        .child(
+            text("SERVICE".to_owned())
+                .font(MICRO)
+                .color(p.faint)
+                .grow(1.0),
+        )
+        .child(metric_header(p, "MEMORY", 100.0))
+        .child(metric_header(p, "CPU", 80.0))
+        .child(metric_header(p, "PROCESSES", 80.0))
+        .child(metric_header(p, "LAST 3 MIN", 150.0))
+}
+
+fn metric_header(p: &Pal, label: &str, width: f32) -> El {
+    col().w(width).items_end().child(
+        text(label.to_owned())
+            .font(MICRO)
+            .color(p.faint)
+            .text_case(rune::TextCase::Uppercase),
+    )
+}
+
+fn resource_row(s: &ConiteApp, p: &Pal, dark: bool, resource: &ServiceResource) -> El {
+    let kind = resource.kind;
+    let (glyph, brand) = service_brand(kind);
+    let color = brands::brand_color(brand, dark);
+    let snap = s.service(kind);
+    let name = snap.map(|service| service.name).unwrap_or(kind.name());
+    let status = if resource.processes > 0 {
+        "Running".to_owned()
+    } else {
+        snap.map(|service| service.status.label())
+            .unwrap_or("Stopped")
+            .to_owned()
+    };
+    let spark = s
+        .resource_history
+        .get(&kind)
+        .filter(|history| !history.is_empty())
+        .map(|history| sparkline(p, history, color, 150.0, 28.0))
+        .unwrap_or_else(|| text("sampling…".to_owned()).font(UI_SMALL).color(p.faint));
+
+    row()
+        .w_full()
+        .py(10.0)
+        .gap(12.0)
+        .items_center()
+        .child(tile(p, glyph, color, 32.0))
+        .child(
+            col()
+                .grow(1.0)
+                .gap(2.0)
+                .child(text(name.to_owned()).font(UI_MED).color(p.text))
+                .child(text(status).font(UI_SMALL).color(p.muted)),
+        )
+        .child(metric(p, &bytes(resource.memory), 100.0))
+        .child(metric(p, &cpu_value(resource.cpu), 80.0))
+        .child(metric(p, &resource.processes.to_string(), 80.0))
+        .child(el().w(150.0).child(spark))
+}
+
+fn metric(p: &Pal, value: &str, width: f32) -> El {
+    col()
+        .w(width)
+        .items_end()
+        .child(text(value.to_owned()).font(CODE).color(p.text))
+}
+
+fn sparkline(
+    p: &Pal,
+    history: &VecDeque<ResourcePoint>,
+    color: Color,
+    width: f32,
+    height: f32,
+) -> El {
+    let mut chart = row().w(width).h(height).items_end().gap(1.0);
+    if history.is_empty() {
+        return chart.child(el().w_full().h(1.0).fill(p.border));
+    }
+    let count = history.len().min(60);
+    let start = history.len() - count;
+    let max = history
+        .iter()
+        .skip(start)
+        .map(|point| point.memory)
+        .max()
+        .unwrap_or(1)
+        .max(1) as f32;
+    let gap = 1.0;
+    let bar = ((width - gap * (count.saturating_sub(1)) as f32) / count as f32).max(1.0);
+    for point in history.iter().skip(start) {
+        let bar_height = ((point.memory as f32 / max) * (height - 2.0)).max(2.0);
+        chart = chart.child(
+            el().w(bar)
+                .h(bar_height)
+                .radius(1.0)
+                .fill(color.alpha(0.55)),
+        );
+    }
+    chart
+}
+
+fn bytes(value: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let value = value as f64;
+    if value >= GB {
+        format!("{:.2} GB", value / GB)
+    } else if value >= MB {
+        format!("{:.0} MB", value / MB)
+    } else if value >= KB {
+        format!("{:.0} KB", value / KB)
+    } else {
+        format!("{value:.0} B")
+    }
+}
+
+fn cpu_value(value: f32) -> String {
+    if value <= 0.0 {
+        "0%".to_owned()
+    } else if value < 0.1 {
+        "<0.1%".to_owned()
+    } else {
+        format!("{value:.1}%")
+    }
 }
 
 fn stat(p: &Pal, glyph: &'static Icon, label: &str, value: &str, detail: &str) -> El {

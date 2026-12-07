@@ -21,6 +21,7 @@ use crate::install::{
 use crate::logs::{LogLine, Stream};
 use crate::paths::Paths;
 use crate::process::hide_console;
+use crate::resources::{self, ResourceSnapshot};
 use crate::runtime::{RuntimeInfo, probe_runtimes};
 use crate::service::{Category, ServiceKind, install_commands};
 use crate::update::{self, UpdateInfo};
@@ -45,6 +46,7 @@ pub enum CoreEvent {
         total: Option<u64>,
     },
     UpdateInstalled(Result<update::InstallOutcome, String>),
+    Resources(ResourceSnapshot),
     Toast {
         message: String,
         error: bool,
@@ -1577,6 +1579,9 @@ fn spawn_monitor(inner: Arc<Mutex<Inner>>, tx: Sender<CoreEvent>) {
     let _ = std::thread::Builder::new()
         .name("conite-monitor".to_owned())
         .spawn(move || {
+            let mut sampler = sysinfo::System::new().ok();
+            let mut last_sample = Instant::now();
+            let mut sampled_any = false;
             loop {
                 std::thread::sleep(Duration::from_millis(300));
                 let mut changed = Vec::new();
@@ -1640,6 +1645,32 @@ fn spawn_monitor(inner: Arc<Mutex<Inner>>, tx: Sender<CoreEvent>) {
                     for kind in changed {
                         notify(&inner, &tx, CoreEvent::Service(kind));
                     }
+                }
+
+                if last_sample.elapsed() >= Duration::from_secs(2) {
+                    let services: Vec<(ServiceKind, u32)> = {
+                        let guard = lock(&inner);
+                        guard
+                            .runtimes
+                            .iter()
+                            .filter_map(|(kind, runtime)| runtime.pid.map(|pid| (*kind, pid)))
+                            .collect()
+                    };
+                    if services.is_empty() {
+                        if sampled_any {
+                            notify(
+                                &inner,
+                                &tx,
+                                CoreEvent::Resources(ResourceSnapshot::default()),
+                            );
+                            sampled_any = false;
+                        }
+                    } else if let Some(sampler) = sampler.as_mut() {
+                        let snapshot = resources::sample(sampler, &services);
+                        notify(&inner, &tx, CoreEvent::Resources(snapshot));
+                        sampled_any = true;
+                    }
+                    last_sample = Instant::now();
                 }
             }
         });

@@ -6,7 +6,10 @@ mod app;
 mod view;
 
 use app::{ConiteApp, Page};
-use conite_core::{ServiceKind, UpdateInfo};
+use std::collections::VecDeque;
+
+use crate::app::ResourcePoint;
+use conite_core::{ResourceSnapshot, ServiceKind, ServiceResource, ServiceStatus, UpdateInfo};
 use rune::{App, AppSpec};
 
 /// Inter carries the UI; CommitMono carries paths, ports and logs. Both ship beside the binary.
@@ -22,6 +25,67 @@ type Scene = (&'static str, fn(&mut ConiteApp));
 static SCENES: &[Scene] = &[
     ("overview", |s| s.runtimes = conite_core::probe_runtimes()),
     ("services", |s| s.page = Page::Services),
+    ("resources", |s| {
+        s.page = Page::Resources;
+        for (index, service) in s.services.iter_mut().enumerate() {
+            if index < 4 {
+                service.status = ServiceStatus::Running {
+                    pid: 4_000 + index as u32,
+                };
+            }
+        }
+        let mib = 1024 * 1024;
+        s.resources = ResourceSnapshot {
+            services: vec![
+                ServiceResource {
+                    kind: ServiceKind::Mysql,
+                    cpu: 3.4,
+                    memory: 412 * mib,
+                    processes: 1,
+                },
+                ServiceResource {
+                    kind: ServiceKind::Postgres,
+                    cpu: 0.6,
+                    memory: 86 * mib,
+                    processes: 7,
+                },
+                ServiceResource {
+                    kind: ServiceKind::Redis,
+                    cpu: 0.2,
+                    memory: 14 * mib,
+                    processes: 1,
+                },
+                ServiceResource {
+                    kind: ServiceKind::Nginx,
+                    cpu: 1.1,
+                    memory: 28 * mib,
+                    processes: 3,
+                },
+            ],
+            system_memory_total: 32 * 1024 * mib,
+            system_memory_used: 13 * 1024 * mib,
+            system_cpu: 18.4,
+        };
+        for (index, kind) in [
+            ServiceKind::Mysql,
+            ServiceKind::Postgres,
+            ServiceKind::Redis,
+            ServiceKind::Nginx,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let base = [412, 86, 14, 28][index] * mib;
+            let mut history = VecDeque::new();
+            for sample in 0..45u64 {
+                let wobble = (sample * 13 + index as u64 * 7) % 11;
+                history.push_back(ResourcePoint {
+                    memory: base + wobble * mib,
+                });
+            }
+            s.resource_history.insert(kind, history);
+        }
+    }),
     ("sites", |s| s.page = Page::Sites),
     ("runtimes", |s| {
         s.page = Page::Runtimes;

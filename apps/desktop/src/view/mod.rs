@@ -125,6 +125,14 @@ fn sidebar(s: &ConiteApp, p: &Pal, k: &Kit) -> El {
         ))
         .child(nav_item(
             p,
+            &conite_ui::icons::RESOURCES,
+            "Resources",
+            s.page == Page::Resources,
+            None,
+            |s: &mut ConiteApp| s.page = Page::Resources,
+        ))
+        .child(nav_item(
+            p,
             &ic::GLOBE,
             "Sites",
             s.page == Page::Sites,
@@ -414,6 +422,7 @@ fn main(s: &ConiteApp, p: &Pal, k: &Kit, dark: bool) -> El {
     let body = match s.page {
         Page::Overview => pages::overview(s, p, k, dark),
         Page::Services => pages::services(s, p, k),
+        Page::Resources => pages::resources(s, p, k, dark),
         Page::Sites => pages::sites(s, p, k),
         Page::Runtimes => pages::runtimes(s, p, dark),
         Page::Logs => pages::logs(s, p, k),
@@ -462,6 +471,12 @@ fn header_actions(s: &ConiteApp, k: &Kit) -> Vec<El> {
             ));
             actions
         }
+        Page::Resources => vec![quiet_button(
+            k,
+            "Services",
+            Some(&ic::SERVER),
+            |s: &mut ConiteApp, _tx| s.page = Page::Services,
+        )],
         Page::Sites => vec![primary(
             k,
             "Add site",
