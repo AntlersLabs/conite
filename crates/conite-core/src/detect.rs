@@ -125,11 +125,12 @@ pub fn resolve_service_binary(paths: &Paths, settings: &ServiceSettings) -> Opti
         if path.is_file() {
             return Some(path);
         }
-        if !custom.contains(std::path::MAIN_SEPARATOR)
-            && let Some(found) = find_on_path(custom)
-        {
-            return Some(found);
+        if custom.contains(std::path::MAIN_SEPARATOR) {
+            // An explicit path is authoritative: a typo or moved install must not silently
+            // run a different system copy of the service.
+            return None;
         }
+        return find_on_path(custom);
     }
     if let Some(found) = find_managed(paths, settings.kind.binaries()) {
         return Some(found);
