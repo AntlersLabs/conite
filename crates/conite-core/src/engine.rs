@@ -1,8 +1,9 @@
 //! Conite's engine: configuration, site registry, service processes and their output.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -14,15 +15,16 @@ use chrono::Local;
 
 use crate::config::{Appearance, Config, ServiceSettings, Site, now_secs};
 use crate::detect::{find_binary_in, find_near, resolve_service_binary};
-use crate::framework::{Detection, detect};
+use crate::framework::{Detection, Framework, detect};
 use crate::install::{
     DownloadSpec, InstallMethod, InstallPlan, InstallState, plan as install_plan,
 };
 use crate::logs::{LogLine, Stream};
 use crate::paths::Paths;
 use crate::process::hide_console;
+use crate::provision::{self, ProjectEvent, ProjectOutcome, ProjectRequest};
 use crate::resources::{self, ResourceSnapshot};
-use crate::runtime::{RuntimeInfo, probe_runtimes};
+use crate::runtime::{RuntimeInfo, probe_runtimes_at};
 use crate::service::{Category, ServiceKind, install_commands};
 use crate::update::{self, UpdateInfo};
 
@@ -47,6 +49,11 @@ pub enum CoreEvent {
     },
     UpdateInstalled(Result<update::InstallOutcome, String>),
     Resources(ResourceSnapshot),
+    Project(ProjectEvent),
+    SiteOpened {
+        id: u64,
+        result: Result<String, String>,
+    },
     Toast {
         message: String,
         error: bool,
@@ -155,9 +162,17 @@ impl InstallRuntime {
     }
 }
 
+struct SiteRuntime {
+    child: Child,
+    pid: u32,
+    php_port: u16,
+}
+
 struct Inner {
     config: Config,
     runtimes: BTreeMap<ServiceKind, Runtime>,
+    /// One development-server process per running PHP site.
+    site_runtimes: BTreeMap<u64, SiteRuntime>,
     logs: BTreeMap<ServiceKind, VecDeque<LogLine>>,
     installs: BTreeMap<ServiceKind, InstallRuntime>,
     waker: Option<Wake>,
@@ -165,6 +180,7 @@ struct Inner {
 
 /// The app's one handle on configuration, sites and processes. All mutation is synchronized;
 /// background threads only hold the inner state and an event sender.
+#[derive(Clone)]
 pub struct Conite {
     paths: Paths,
     inner: Arc<Mutex<Inner>>,
@@ -180,7 +196,10 @@ impl Conite {
     /// Open against explicit directories, for tests and embedders that manage their own paths.
     pub fn open_at(paths: Paths) -> (Conite, Receiver<CoreEvent>) {
         let _ = paths.ensure();
-        let config = Config::load(&paths);
+        let mut config = Config::load(&paths);
+        if assign_site_ports(&mut config.sites) {
+            let _ = config.save(&paths);
+        }
         let (tx, rx) = mpsc::channel();
         let inner = Arc::new(Mutex::new(Inner {
             config,
@@ -188,6 +207,7 @@ impl Conite {
                 .into_iter()
                 .map(|kind| (kind, Runtime::new()))
                 .collect(),
+            site_runtimes: BTreeMap::new(),
             logs: ServiceKind::ALL
                 .into_iter()
                 .map(|kind| (kind, VecDeque::new()))
@@ -269,6 +289,14 @@ impl Conite {
 
     pub fn sites(&self) -> Vec<Site> {
         lock(&self.inner).config.sites.clone()
+    }
+
+    pub fn site_running(&self, id: u64) -> bool {
+        let mut inner = lock(&self.inner);
+        inner
+            .site_runtimes
+            .get_mut(&id)
+            .is_some_and(|runtime| matches!(runtime.child.try_wait(), Ok(None)))
     }
 
     pub fn service_settings(&self, kind: ServiceKind) -> ServiceSettings {
@@ -613,6 +641,110 @@ impl Conite {
     }
 
     pub fn add_site(&self, path: &Path) -> Result<Site, String> {
+        self.register_site(path, None)
+    }
+
+    /// Register a folder on a specific local port. Project creation reserves the port before
+    /// writing APP_URL, so the site and the application agree.
+    pub fn add_site_with_port(&self, path: &Path, port: u16) -> Result<Site, String> {
+        self.register_site(path, Some(port))
+    }
+
+    /// Create a Laravel project, provision PHP/Composer/nginx as needed, register it, and start
+    /// its local server. Progress is reported as [`CoreEvent::Project`].
+    pub fn create_project(&self, request: ProjectRequest) -> Result<(), String> {
+        let name = request.name.trim().to_owned();
+        if name.is_empty() {
+            return Err("Give the project a name.".to_owned());
+        }
+        let slug = Paths::slug(&name);
+        let target = request.parent.join(&slug);
+        if target.exists() {
+            return Err(format!("{} already exists.", target.display()));
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("Couldn't create {}: {error}", parent.display()))?;
+        }
+        let port = {
+            let inner = lock(&self.inner);
+            next_site_port(&inner.config.sites)
+        };
+        let url = format!("http://localhost:{port}");
+        let core = self.clone();
+        let inner = Arc::clone(&self.inner);
+        let tx = self.tx.clone();
+        let _ = std::thread::Builder::new()
+            .name(format!("conite-create-{slug}"))
+            .spawn(move || {
+                let mut stage = |label: &str, percent: Option<f32>| {
+                    notify(
+                        &inner,
+                        &tx,
+                        CoreEvent::Project(ProjectEvent::Stage {
+                            label: label.to_owned(),
+                            progress: percent,
+                        }),
+                    );
+                };
+                let outcome = (|| -> Result<ProjectOutcome, String> {
+                    stage("Preparing PHP", Some(0.02));
+                    let php = {
+                        let mut scaled = |label: &str, percent: Option<f32>| {
+                            stage(label, percent.map(|percent| 0.02 + percent * 0.14));
+                        };
+                        provision::ensure_php(&core.paths, &mut scaled)?
+                    };
+                    stage("Preparing Composer", Some(0.17));
+                    let composer = {
+                        let mut scaled = |label: &str, percent: Option<f32>| {
+                            stage(label, percent.map(|percent| 0.17 + percent * 0.07));
+                        };
+                        provision::ensure_composer(&core.paths, &mut scaled)?
+                    };
+                    stage("Preparing nginx", Some(0.25));
+                    core.ensure_service_installed(ServiceKind::Nginx, &mut stage)?;
+                    stage("Creating the Laravel project", Some(0.32));
+                    {
+                        let mut scaled = |label: &str, percent: Option<f32>| {
+                            stage(label, percent.map(|percent| 0.32 + percent * 0.58));
+                        };
+                        provision::create_laravel(
+                            &core.paths,
+                            &php,
+                            &composer,
+                            &target,
+                            &name,
+                            &url,
+                            &mut scaled,
+                        )?;
+                    }
+                    stage("Registering the site", Some(0.94));
+                    let site = core.add_site_with_port(&target, port)?;
+                    stage("Starting the local server", Some(0.97));
+                    let (served, warning) = match core.serve_site_blocking(site.id) {
+                        Ok(url) => (Some(url), None),
+                        Err(error) => (None, Some(error)),
+                    };
+                    Ok(ProjectOutcome {
+                        site,
+                        url: served,
+                        warning,
+                    })
+                })();
+                match outcome {
+                    Ok(outcome) => {
+                        notify(&inner, &tx, CoreEvent::Project(ProjectEvent::Done(outcome)))
+                    }
+                    Err(error) => {
+                        notify(&inner, &tx, CoreEvent::Project(ProjectEvent::Failed(error)))
+                    }
+                }
+            });
+        Ok(())
+    }
+
+    fn register_site(&self, path: &Path, requested_port: Option<u16>) -> Result<Site, String> {
         let path =
             std::fs::canonicalize(path).map_err(|e| format!("That folder can't be opened: {e}"))?;
         if !path.is_dir() {
@@ -647,7 +779,8 @@ impl Conite {
         }
         let detection = detect(&path);
         let id = now_secs() * 1000 + inner.config.sites.len() as u64;
-        let site = Site::new(path, name, domain, &detection, id);
+        let mut site = Site::new(path, name, domain, &detection, id);
+        site.port = requested_port.unwrap_or_else(|| next_site_port(&inner.config.sites));
         inner.config.sites.push(site.clone());
         let _ = inner.config.save(&self.paths);
         drop(inner);
@@ -656,7 +789,309 @@ impl Conite {
     }
 
     pub fn remove_site(&self, id: u64) {
+        self.stop_site(id);
         self.edit(move |c| c.sites.retain(|s| s.id != id), CoreEvent::Sites);
+        let _ = self.write_site_configs();
+        if self.is_running(ServiceKind::Nginx) {
+            let _ = self.reload_nginx();
+        }
+    }
+
+    /// Start a site's PHP server and nginx vhost in the background, then hand the URL back to
+    /// the UI. First use may download PHP, so this never blocks the window thread.
+    pub fn open_site(&self, id: u64) {
+        let core = self.clone();
+        let inner = Arc::clone(&self.inner);
+        let tx = self.tx.clone();
+        let _ = std::thread::Builder::new()
+            .name(format!("conite-site-{id}"))
+            .spawn(move || {
+                let result = core.serve_site_blocking(id);
+                notify(&inner, &tx, CoreEvent::SiteOpened { id, result });
+            });
+    }
+
+    /// The synchronous half of [`Conite::open_site`]. It is also used by project creation.
+    pub fn serve_site_blocking(&self, id: u64) -> Result<String, String> {
+        let site = {
+            let inner = lock(&self.inner);
+            inner
+                .config
+                .sites
+                .iter()
+                .find(|site| site.id == id)
+                .cloned()
+                .ok_or_else(|| "That project is no longer registered.".to_owned())?
+        };
+        if site.port == 0 {
+            return Err("That project has no local port yet.".to_owned());
+        }
+        let php_framework = matches!(site.framework, Framework::Laravel | Framework::Php);
+        if !php_framework && site.framework != Framework::Static {
+            return Err(format!(
+                "Serving {} projects isn't available yet. Conite can create and serve Laravel and static projects today.",
+                site.framework.name()
+            ));
+        }
+
+        if php_framework {
+            let php = provision::ensure_php(&self.paths, &mut |_, _| {})?;
+            let existing = {
+                let mut inner = lock(&self.inner);
+                if let Some(runtime) = inner.site_runtimes.get_mut(&id) {
+                    match runtime.child.try_wait() {
+                        Ok(Some(_)) => {
+                            inner.site_runtimes.remove(&id);
+                            None
+                        }
+                        _ => Some(runtime.php_port),
+                    }
+                } else {
+                    None
+                }
+            };
+            let php_port = match existing {
+                Some(port) if TcpStream::connect(("127.0.0.1", port)).is_ok() => port,
+                other => {
+                    if let Some(runtime) = lock(&self.inner).site_runtimes.remove(&id) {
+                        signal(runtime.pid, true);
+                    }
+                    let _ = other;
+                    let port = free_tcp_port(9100)?;
+                    let log_path = self.paths.logs_dir.join(format!("site-{id}.log"));
+                    let log = fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&log_path)
+                        .map_err(|error| {
+                            format!("Couldn't open {}: {error}", log_path.display())
+                        })?;
+                    let stderr = log
+                        .try_clone()
+                        .map_err(|error| format!("Couldn't open the site log: {error}"))?;
+                    let router = site.path.join(
+                        "vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php",
+                    );
+                    let mut command = Command::new(&php.cli);
+                    command.arg("-c").arg(&php.ini);
+                    let working_dir = if site.framework == Framework::Laravel && router.is_file() {
+                        // The same router artisan serve uses, but as a direct child so Windows
+                        // never gets a second console window from Symfony Process. Laravel's
+                        // router reads getcwd(), so run from public/.
+                        command
+                            .arg("-S")
+                            .arg(format!("127.0.0.1:{port}"))
+                            .arg("-t")
+                            .arg(site.path.join("public"))
+                            .arg(router);
+                        site.path.join("public")
+                    } else if site.framework == Framework::Laravel {
+                        command
+                            .arg("artisan")
+                            .arg("serve")
+                            .arg("--host=127.0.0.1")
+                            .arg(format!("--port={port}"));
+                        site.path.clone()
+                    } else {
+                        command
+                            .arg("-S")
+                            .arg(format!("127.0.0.1:{port}"))
+                            .arg("-t")
+                            .arg(site_root(&site));
+                        site.path.clone()
+                    };
+                    command
+                        .current_dir(working_dir)
+                        .env("PHPRC", &php.ini)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::from(log))
+                        .stderr(Stdio::from(stderr));
+                    hide_console(&mut command);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::process::CommandExt as _;
+                        command.process_group(0);
+                    }
+                    let mut child = command
+                        .spawn()
+                        .map_err(|error| format!("Couldn't start PHP: {error}"))?;
+                    let pid = child.id();
+                    if let Err(error) = wait_for_port(port, &mut child) {
+                        let _ = child.kill();
+                        let tail = log_tail(&log_path, 24);
+                        return Err(if tail.is_empty() {
+                            error
+                        } else {
+                            format!("{error}\n{tail}")
+                        });
+                    }
+                    {
+                        let mut inner = lock(&self.inner);
+                        inner.site_runtimes.insert(
+                            id,
+                            SiteRuntime {
+                                child,
+                                pid,
+                                php_port: port,
+                            },
+                        );
+                    }
+                    port
+                }
+            };
+            let _ = php_port;
+        }
+
+        self.write_site_configs()?;
+        self.ensure_nginx_running()?;
+        self.notify(CoreEvent::Sites);
+        Ok(site.url())
+    }
+
+    pub fn stop_site(&self, id: u64) {
+        let runtime = lock(&self.inner).site_runtimes.remove(&id);
+        if let Some(runtime) = runtime {
+            signal(runtime.pid, false);
+            std::thread::sleep(Duration::from_millis(250));
+            signal(runtime.pid, true);
+        }
+        let _ = self.write_site_configs();
+        if self.is_running(ServiceKind::Nginx) {
+            let _ = self.reload_nginx();
+        }
+        self.notify(CoreEvent::Sites);
+    }
+
+    fn is_running(&self, kind: ServiceKind) -> bool {
+        lock(&self.inner)
+            .runtimes
+            .get(&kind)
+            .is_some_and(|runtime| runtime.pid.is_some())
+    }
+
+    /// Write one nginx server block for every project that has a live PHP server (or is static).
+    fn write_site_configs(&self) -> Result<(), String> {
+        let root = self.paths.service_data(ServiceKind::Nginx).join("nginx");
+        let sites_dir = root.join("sites");
+        fs::create_dir_all(&sites_dir)
+            .map_err(|error| format!("Couldn't create {}: {error}", sites_dir.display()))?;
+        if let Ok(entries) = fs::read_dir(&sites_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("site-") && name.ends_with(".conf") {
+                    let _ = fs::remove_file(entry.path());
+                }
+            }
+        }
+
+        let (sites, runtimes) = {
+            let inner = lock(&self.inner);
+            (
+                inner.config.sites.clone(),
+                inner.site_runtimes.keys().copied().collect::<BTreeSet<_>>(),
+            )
+        };
+        for site in &sites {
+            let php_port = if site.framework == Framework::Static {
+                None
+            } else if runtimes.contains(&site.id) {
+                lock(&self.inner)
+                    .site_runtimes
+                    .get(&site.id)
+                    .map(|runtime| runtime.php_port)
+            } else {
+                continue;
+            };
+            if site.port == 0 {
+                continue;
+            }
+            let config = nginx_site_config(site, php_port, &self.paths.logs_dir);
+            fs::write(sites_dir.join(format!("site-{}.conf", site.id)), config)
+                .map_err(|error| format!("Couldn't write the nginx site: {error}"))?;
+        }
+        Ok(())
+    }
+
+    fn ensure_nginx_running(&self) -> Result<(), String> {
+        if resolve_service_binary(&self.paths, &self.service_settings(ServiceKind::Nginx)).is_none()
+        {
+            self.ensure_service_installed(ServiceKind::Nginx, &mut |_, _| {})?;
+        }
+        if self.is_running(ServiceKind::Nginx) {
+            return self.reload_nginx();
+        }
+        let port = self.service_settings(ServiceKind::Nginx).port;
+        match self.start(ServiceKind::Nginx) {
+            Ok(()) => Ok(()),
+            Err(error)
+                if port != 8080
+                    && (error.contains("Port")
+                        || error.contains("privileges")
+                        || error.contains("administrator")) =>
+            {
+                self.set_port(ServiceKind::Nginx, 8080)?;
+                self.start(ServiceKind::Nginx)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn reload_nginx(&self) -> Result<(), String> {
+        let settings = self.service_settings(ServiceKind::Nginx);
+        let binary = resolve_service_binary(&self.paths, &settings)
+            .ok_or_else(|| "nginx isn't installed.".to_owned())?;
+        let root = self.paths.service_data(ServiceKind::Nginx).join("nginx");
+        let mut command = Command::new(binary);
+        command
+            .arg("-p")
+            .arg(&root)
+            .arg("-c")
+            .arg(root.join("nginx.conf"))
+            .arg("-s")
+            .arg("reload");
+        hide_console(&mut command);
+        let output = command
+            .output()
+            .map_err(|error| format!("Couldn't reload nginx: {error}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "nginx couldn't reload its project configs.\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            ))
+        }
+    }
+
+    /// Install a service through the same plan the Install dialog uses, then wait for its
+    /// executable to appear. Used when creating a project needs nginx without a second click.
+    fn ensure_service_installed(
+        &self,
+        kind: ServiceKind,
+        progress: &mut dyn FnMut(&str, Option<f32>),
+    ) -> Result<(), String> {
+        if resolve_service_binary(&self.paths, &self.service_settings(kind)).is_some() {
+            return Ok(());
+        }
+        progress(&format!("Installing {}", kind.name()), None);
+        self.install(kind)?;
+        let deadline = Instant::now() + Duration::from_secs(20 * 60);
+        loop {
+            if resolve_service_binary(&self.paths, &self.service_settings(kind)).is_some() {
+                return Ok(());
+            }
+            if let InstallState::Failed { message } = self.install_state(kind) {
+                return Err(message);
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "{} installation didn't finish in time.",
+                    kind.name()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
     }
 
     pub fn rediscover_sites(&self) {
@@ -791,15 +1226,18 @@ impl Conite {
     }
 
     pub fn shutdown(&self) {
-        let pids: Vec<u32> = {
+        let (pids, site_pids): (Vec<u32>, Vec<u32>) = {
             let inner = lock(&self.inner);
-            inner.runtimes.values().filter_map(|r| r.pid).collect()
+            (
+                inner.runtimes.values().filter_map(|r| r.pid).collect(),
+                inner.site_runtimes.values().map(|r| r.pid).collect(),
+            )
         };
-        for pid in &pids {
+        for pid in pids.iter().chain(site_pids.iter()) {
             signal(*pid, false);
         }
         std::thread::sleep(Duration::from_millis(250));
-        for pid in &pids {
+        for pid in pids.iter().chain(site_pids.iter()) {
             signal(*pid, true);
         }
     }
@@ -859,8 +1297,9 @@ impl Conite {
     pub fn refresh_runtimes(&self) {
         let tx = self.tx.clone();
         let inner = Arc::clone(&self.inner);
+        let paths = self.paths.clone();
         std::thread::spawn(move || {
-            let runtimes = probe_runtimes();
+            let runtimes = probe_runtimes_at(&paths);
             notify(&inner, &tx, CoreEvent::Runtimes(runtimes));
         });
     }
@@ -1154,6 +1593,153 @@ impl Conite {
     }
 }
 
+/// Assign stable ports to sites created before ports existed. Ports are loopback-only and start
+/// above the privileged range so serving works without elevation on every platform.
+fn assign_site_ports(sites: &mut [Site]) -> bool {
+    let mut used: BTreeSet<u16> = sites
+        .iter()
+        .filter(|site| site.port != 0)
+        .map(|site| site.port)
+        .collect();
+    let mut changed = false;
+    for site in sites.iter_mut().filter(|site| site.port == 0) {
+        site.port = next_free_port(&used, 8100);
+        used.insert(site.port);
+        changed = true;
+    }
+    changed
+}
+
+fn next_site_port(sites: &[Site]) -> u16 {
+    let used: BTreeSet<u16> = sites
+        .iter()
+        .filter(|site| site.port != 0)
+        .map(|site| site.port)
+        .collect();
+    next_free_port(&used, 8100)
+}
+
+fn next_free_port(used: &BTreeSet<u16>, start: u16) -> u16 {
+    for port in start..start.saturating_add(900) {
+        if !used.contains(&port) && TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    18000
+}
+
+fn free_tcp_port(start: u16) -> Result<u16, String> {
+    for port in start..start.saturating_add(500) {
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return Ok(port);
+        }
+    }
+    Err("No free PHP port is available.".to_owned())
+}
+
+fn site_root(site: &Site) -> PathBuf {
+    let public = site.path.join("public");
+    if public.is_dir() {
+        public
+    } else {
+        site.path.clone()
+    }
+}
+
+fn nginx_site_config(site: &Site, php_port: Option<u16>, logs_dir: &Path) -> String {
+    let root = Paths::unix_style(&site_root(site));
+    let access = Paths::unix_style(&logs_dir.join(format!("site-{}.access.log", site.id)));
+    let error = Paths::unix_style(&logs_dir.join(format!("site-{}.error.log", site.id)));
+    if let Some(php_port) = php_port {
+        format!(
+            r#"server {{
+    listen 127.0.0.1:{port};
+    server_name _;
+    root "{root}";
+    index index.php index.html;
+    client_max_body_size 128m;
+
+    location / {{
+        proxy_pass http://127.0.0.1:{php_port};
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_read_timeout 300s;
+        proxy_buffering off;
+    }}
+
+    access_log "{access}";
+    error_log "{error}" warn;
+}}
+"#,
+            port = site.port,
+            root = root,
+            php_port = php_port,
+            access = access,
+            error = error,
+        )
+    } else {
+        format!(
+            r#"server {{
+    listen 127.0.0.1:{port};
+    server_name _;
+    root "{root}";
+    index index.html index.htm;
+
+    location / {{
+        try_files $uri $uri/ =404;
+    }}
+
+    access_log "{access}";
+    error_log "{error}" warn;
+}}
+"#,
+            port = site.port,
+            root = root,
+            access = access,
+            error = error,
+        )
+    }
+}
+
+fn wait_for_port(port: u16, child: &mut Child) -> Result<(), String> {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        if TcpStream::connect_timeout(&address, Duration::from_millis(250)).is_ok() {
+            return Ok(());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Err(format!("The PHP server exited with {status}."));
+            }
+            Ok(None) => {}
+            Err(error) => return Err(format!("Couldn't check the PHP server: {error}")),
+        }
+        if Instant::now() >= deadline {
+            return Err("The PHP server didn't start in time.".to_owned());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn log_tail(path: &Path, limit: usize) -> String {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    lines
+        .iter()
+        .skip(lines.len().saturating_sub(limit))
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -1300,7 +1886,7 @@ fn fetch_service(
         std::process::id()
     ));
     let _ = fs::remove_dir_all(&staging);
-    if let Err(error) = extract_zip(&archive, &staging) {
+    if let Err(error) = crate::archive::extract_zip(&archive, &staging) {
         let _ = fs::remove_dir_all(&staging);
         let _ = fs::remove_file(&archive);
         return Err(error);
@@ -1373,50 +1959,6 @@ fn fetch_service(
         ));
     }
     Ok(installed)
-}
-
-fn extract_zip(archive: &Path, destination: &Path) -> Result<(), String> {
-    let file = fs::File::open(archive)
-        .map_err(|error| format!("Couldn't open the downloaded archive: {error}"))?;
-    let mut zip = zip::ZipArchive::new(file)
-        .map_err(|error| format!("The downloaded archive isn't a valid ZIP: {error}"))?;
-    fs::create_dir_all(destination)
-        .map_err(|error| format!("Couldn't create {}: {error}", destination.display()))?;
-    let mut unpacked = 0u64;
-    for index in 0..zip.len() {
-        let mut entry = zip
-            .by_index(index)
-            .map_err(|error| format!("The archive entry couldn't be read: {error}"))?;
-        unpacked = unpacked.saturating_add(entry.size());
-        if unpacked > 4 * 1024 * 1024 * 1024 {
-            return Err("The archive expands to more than 4 GB; refusing it.".to_owned());
-        }
-        let Some(relative) = entry.enclosed_name() else {
-            continue;
-        };
-        let path = destination.join(relative);
-        if entry.is_dir() {
-            fs::create_dir_all(&path)
-                .map_err(|error| format!("Couldn't create {}: {error}", path.display()))?;
-            continue;
-        }
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| format!("Couldn't create {}: {error}", parent.display()))?;
-        }
-        let mut output = fs::File::create(&path)
-            .map_err(|error| format!("Couldn't write {}: {error}", path.display()))?;
-        std::io::copy(&mut entry, &mut output)
-            .map_err(|error| format!("Couldn't extract {}: {error}", path.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            if let Some(mode) = entry.unix_mode() {
-                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(mode));
-            }
-        }
-    }
-    Ok(())
 }
 
 fn human_size(bytes: u64) -> String {
@@ -1645,6 +2187,22 @@ fn spawn_monitor(inner: Arc<Mutex<Inner>>, tx: Sender<CoreEvent>) {
                     for kind in changed {
                         notify(&inner, &tx, CoreEvent::Service(kind));
                     }
+                }
+
+                let mut dead_sites = Vec::new();
+                {
+                    let mut guard = lock(&inner);
+                    for (id, runtime) in guard.site_runtimes.iter_mut() {
+                        if let Ok(Some(_)) = runtime.child.try_wait() {
+                            dead_sites.push(*id);
+                        }
+                    }
+                    for id in &dead_sites {
+                        guard.site_runtimes.remove(id);
+                    }
+                }
+                if !dead_sites.is_empty() {
+                    notify(&inner, &tx, CoreEvent::Sites);
                 }
 
                 if last_sample.elapsed() >= Duration::from_secs(2) {

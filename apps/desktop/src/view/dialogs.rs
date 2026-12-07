@@ -7,7 +7,9 @@ use conite_ui::palette::{Pal, pal};
 use conite_ui::style::{CODE, CODE_SMALL, H2, MICRO, UI, UI_MED, UI_SMALL};
 use conite_ui::themes;
 use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Switch, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Dialog, Kit, Progress, Spinner, Switch, TextInput,
+};
 use rune_theme_opencode::icons as ic;
 
 use super::{icon_action, service_brand, status_widget};
@@ -16,6 +18,8 @@ use crate::app::{ConiteApp, Modal};
 pub fn modal(s: &ConiteApp, p: &Pal, k: &Kit, dark: bool, modal: &Modal, layers: &mut Vec<El>) {
     match modal {
         Modal::AddSite(form) => add_site(p, k, form, layers),
+        Modal::NewProject(form) => new_project(p, k, form, layers),
+        Modal::Project(project) => project_creation(s, p, k, project, layers),
         Modal::Service(form) => service(s, p, k, form, layers),
         Modal::Install(kind) => install(s, p, k, *kind, layers),
         Modal::Theme => theme(s, p, k, dark, layers),
@@ -88,6 +92,262 @@ fn add_site(p: &Pal, k: &Kit, form: &crate::app::AddSiteForm, layers: &mut Vec<E
         .description("Point Conite at a project folder. Detection runs before anything is written.")
         .child(body)
         .build(k, layers);
+}
+
+fn new_project(p: &Pal, k: &Kit, form: &crate::app::NewProjectForm, layers: &mut Vec<El>) {
+    let name = TextInput::new(&form.name)
+        .placeholder("my-app")
+        .leading_icon(&ic::FOLDER_ADD_LEFT)
+        .width(None)
+        .large()
+        .on_edit(|s: &mut ConiteApp| match &mut s.modal {
+            Some(Modal::NewProject(form)) => &mut form.name,
+            _ => unreachable!(),
+        })
+        .on_submit(|s: &mut ConiteApp, tx| s.submit_project(tx))
+        .build(k);
+    let parent = TextInput::new(&form.parent)
+        .placeholder("~/Code")
+        .leading_icon(&ic::FOLDER)
+        .width(None)
+        .on_edit(|s: &mut ConiteApp| match &mut s.modal {
+            Some(Modal::NewProject(form)) => &mut form.parent,
+            _ => unreachable!(),
+        })
+        .build(k);
+
+    let mut body = col().w_full().padding(16.0).gap(14.0);
+    body = body
+        .child(row().gap(6.0).child(badge(k, "Laravel")).child(badge(k, "PHP 8.4")).child(badge(k, "SQLite")))
+        .child(field(p, "Project name", name))
+        .child(field(
+            p,
+            "Create inside",
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(el().grow(1.0).child(parent))
+                .child(
+                    Button::new("Browse")
+                        .variant(ButtonVariant::Outline)
+                        .on_press_tx(|s: &mut ConiteApp, tx| s.browse_project_parent(tx))
+                        .build(k),
+                ),
+        ))
+        .child(
+            col()
+                .w_full()
+                .gap(5.0)
+                .padding(11.0)
+                .radius(8.0)
+                .fill(p.layer2)
+                .child(
+                    text("Conite handles the setup".to_owned())
+                        .font(UI_MED)
+                        .color(p.text),
+                )
+                .child(
+                    text(
+                        "PHP, Composer and nginx are downloaded automatically if they are missing. Conite then creates the Laravel app, configures SQLite, runs the first migrations and starts the site. No terminal or separate installer is needed."
+                            .to_owned(),
+                    )
+                    .font(UI_SMALL)
+                    .color(p.muted)
+                    .wrap(),
+                ),
+        );
+    if let Some(error) = &form.error {
+        body = body.child(text(error.clone()).font(UI_SMALL).color(p.danger).wrap());
+    }
+    body = body.child(footer(
+        k,
+        "Cancel",
+        "Create project",
+        |s: &mut ConiteApp, _tx| s.modal = None,
+        |s: &mut ConiteApp, tx| s.submit_project(tx),
+        false,
+    ));
+
+    base_dialog("new-project", "Create a Laravel project")
+        .description("Name it, choose where it lives, and Conite does the rest.")
+        .width(560.0)
+        .child(body)
+        .build(k, layers);
+}
+
+fn project_creation(
+    s: &ConiteApp,
+    p: &Pal,
+    k: &Kit,
+    project: &crate::app::ProjectCreation,
+    layers: &mut Vec<El>,
+) {
+    let done = project.outcome.is_some();
+    let mut body = col().w_full().padding(16.0).gap(12.0);
+    body = body.child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(9.0)
+            .child(if done {
+                icon(&ic::CIRCLE_CHECK_BOLD, 16.0).color(p.success)
+            } else if project.error.is_some() {
+                icon(&ic::WARNING_BOLD, 16.0).color(p.danger)
+            } else {
+                Spinner::new().size(15.0).color(p.accent).build(k)
+            })
+            .child(
+                text(project.stage.clone())
+                    .font(UI_MED)
+                    .color(if project.error.is_some() {
+                        p.danger
+                    } else {
+                        p.text
+                    })
+                    .grow(1.0)
+                    .wrap(),
+            ),
+    );
+    if !done && project.error.is_none() {
+        body = body.child(Progress::new(project.progress).show_value().build(k));
+    }
+    if !project.lines.is_empty() {
+        let mut log = col()
+            .w_full()
+            .gap(2.0)
+            .padding(10.0)
+            .radius(8.0)
+            .fill(p.layer2);
+        for line in project.lines.iter().rev().take(8).rev() {
+            log = log.child(text(line.clone()).font(CODE_SMALL).color(p.muted));
+        }
+        body = body.child(log);
+    }
+    if let Some(outcome) = &project.outcome
+        && let Some(url) = &outcome.url
+    {
+        body = body
+            .child(
+                col()
+                    .w_full()
+                    .gap(4.0)
+                    .padding(11.0)
+                    .radius(8.0)
+                    .fill(p.success.alpha(0.08))
+                    .border(1.0, p.success.alpha(0.30))
+                    .child(
+                        text("Your project is live".to_owned())
+                            .font(UI_MED)
+                            .color(p.success),
+                    )
+                    .child(text(url.clone()).font(CODE).color(p.text).selectable(true)),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .child(
+                        Button::new("Open project")
+                            .variant(ButtonVariant::Submit)
+                            .on_press_tx({
+                                let url = url.clone();
+                                move |_s: &mut ConiteApp, tx| {
+                                    let _ = tx.open_url(&url);
+                                }
+                            })
+                            .build(k),
+                    )
+                    .child(
+                        Button::new("Open folder")
+                            .variant(ButtonVariant::Outline)
+                            .on_press_tx({
+                                let path = outcome.site.path.clone();
+                                move |s: &mut ConiteApp, tx| s.open_path(tx, &path)
+                            })
+                            .build(k),
+                    )
+                    .child(el().grow(1.0))
+                    .child(
+                        Button::new("Close")
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(|s: &mut ConiteApp| s.modal = None)
+                            .build(k),
+                    ),
+            );
+    }
+    if let Some(error) = &project.error {
+        body = body.child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .padding(11.0)
+                .radius(8.0)
+                .fill(p.danger.alpha(0.08))
+                .border(1.0, p.danger.alpha(0.30))
+                .child(text(error.clone()).font(UI_SMALL).color(p.danger).wrap()),
+        );
+    }
+    if !done && project.error.is_none() {
+        body = body.child(
+            text("This can take a few minutes on the first project while PHP and Laravel's dependencies download.".to_owned())
+                .font(UI_SMALL)
+                .color(p.faint)
+                .wrap(),
+        );
+    }
+    if !done && project.error.is_some() {
+        body = body.child(
+            row().gap(6.0).child(
+                Button::new("Close")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut ConiteApp| s.modal = None)
+                    .build(k),
+            ),
+        );
+    }
+    if done
+        && project
+            .outcome
+            .as_ref()
+            .and_then(|o| o.url.as_ref())
+            .is_none()
+    {
+        body = body.child(
+            row()
+                .gap(6.0)
+                .child(
+                    Button::new("Open folder")
+                        .variant(ButtonVariant::Outline)
+                        .on_press_tx({
+                            let path = project
+                                .outcome
+                                .as_ref()
+                                .map(|o| o.site.path.clone())
+                                .unwrap_or_default();
+                            move |s: &mut ConiteApp, tx| s.open_path(tx, &path)
+                        })
+                        .build(k),
+                )
+                .child(
+                    Button::new("Close")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(|s: &mut ConiteApp| s.modal = None)
+                        .build(k),
+                ),
+        );
+    }
+
+    let mut dialog = Dialog::new("project-creation", format!("Creating {}", project.name))
+        .open(true)
+        .width(560.0)
+        .fit()
+        .click_outside(done || project.error.is_some())
+        .child(body);
+    if done || project.error.is_some() {
+        dialog = dialog.on_close(|s: &mut ConiteApp| s.modal = None);
+    }
+    dialog.build(k, layers);
+    let _ = s;
 }
 
 fn service(s: &ConiteApp, p: &Pal, k: &Kit, form: &crate::app::ServiceForm, layers: &mut Vec<El>) {

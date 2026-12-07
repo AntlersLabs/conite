@@ -443,9 +443,18 @@ fn main(s: &ConiteApp, p: &Pal, k: &Kit, dark: bool) -> El {
 fn header_actions(s: &ConiteApp, k: &Kit) -> Vec<El> {
     match s.page {
         Page::Overview => vec![
-            quiet_button(k, "Add site", Some(&ic::PLUS), |s: &mut ConiteApp, _tx| {
-                s.open_add_site()
-            }),
+            quiet_button(
+                k,
+                "Add site",
+                Some(&ic::FOLDER_ADD_LEFT),
+                |s: &mut ConiteApp, _tx| s.open_add_site(),
+            ),
+            quiet_button(
+                k,
+                "New project",
+                Some(&ic::PLUS),
+                |s: &mut ConiteApp, _tx| s.open_new_project(),
+            ),
             primary(
                 k,
                 "Start all",
@@ -477,12 +486,20 @@ fn header_actions(s: &ConiteApp, k: &Kit) -> Vec<El> {
             Some(&ic::SERVER),
             |s: &mut ConiteApp, _tx| s.page = Page::Services,
         )],
-        Page::Sites => vec![primary(
-            k,
-            "Add site",
-            Some(&ic::PLUS),
-            |s: &mut ConiteApp, _tx| s.open_add_site(),
-        )],
+        Page::Sites => vec![
+            quiet_button(
+                k,
+                "Add site",
+                Some(&ic::FOLDER_ADD_LEFT),
+                |s: &mut ConiteApp, _tx| s.open_add_site(),
+            ),
+            primary(
+                k,
+                "New project",
+                Some(&ic::PLUS),
+                |s: &mut ConiteApp, _tx| s.open_new_project(),
+            ),
+        ],
         Page::Runtimes => vec![quiet_button(
             k,
             "Refresh",

@@ -17,6 +17,31 @@ pub struct Paths {
     pub config_file: PathBuf,
 }
 
+/// Expand a leading `~` or `~/` in a path typed into a form.
+pub fn expand_home(path: &str) -> PathBuf {
+    let path = path.trim();
+    if path == "~" {
+        return dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    }
+    if let Some(rest) = path.strip_prefix("~/")
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest);
+    }
+    PathBuf::from(path)
+}
+
+/// Where a new project is created when the user does not choose another folder.
+pub fn suggested_project_root() -> PathBuf {
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let code = home.join("Code");
+    if code.is_dir() {
+        code
+    } else {
+        home.join("Conite")
+    }
+}
+
 impl Paths {
     pub fn discover() -> Paths {
         let config_root = dirs::config_dir().unwrap_or_else(|| PathBuf::from(".config"));

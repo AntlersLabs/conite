@@ -5,7 +5,8 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-use crate::detect::find_on_path;
+use crate::detect::{find_managed, find_on_path};
+use crate::paths::Paths;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -76,8 +77,32 @@ pub fn probe_runtimes() -> Vec<RuntimeInfo> {
     RuntimeKind::ALL.into_iter().map(probe).collect()
 }
 
+/// Probe the machine plus Conite's managed folder, so provisioned PHP appears in Runtimes.
+pub fn probe_runtimes_at(paths: &Paths) -> Vec<RuntimeInfo> {
+    RuntimeKind::ALL
+        .into_iter()
+        .map(|kind| probe_at(kind, paths))
+        .collect()
+}
+
 fn probe(kind: RuntimeKind) -> RuntimeInfo {
     let path = kind.binaries().iter().find_map(|name| find_on_path(name));
+    let version = path.as_ref().and_then(|path| version(kind, path));
+    RuntimeInfo {
+        kind,
+        name: kind.name(),
+        serves: kind.serves(),
+        version,
+        path,
+    }
+}
+
+fn probe_at(kind: RuntimeKind, paths: &Paths) -> RuntimeInfo {
+    let path = kind
+        .binaries()
+        .iter()
+        .find_map(|name| find_on_path(name))
+        .or_else(|| find_managed(paths, kind.binaries()));
     let version = path.as_ref().and_then(|path| version(kind, path));
     RuntimeInfo {
         kind,

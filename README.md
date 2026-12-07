@@ -39,6 +39,10 @@ This is the **foundation milestone**. What works today:
 - A live **Resources** page: per-service RAM, CPU and process count, three-minute memory
   sparklines, and system-wide memory pressure. Sampling includes each service's whole
   process tree and runs every two seconds only while something is running.
+- **Create a Laravel project** from the Sites page. Conite downloads managed PHP and
+  Composer, makes sure nginx is installed, creates the app, configures SQLite, runs the
+  first migrations, registers the site and serves it at `http://localhost:<port>`.
+  No terminal, project generator or separate installer is needed on Windows.
 - Generated, self-contained Nginx and Apache configurations.
 - Project detection for Laravel, Rails, Phoenix and Django, with framework versions read
   from the manifests the project already has.
@@ -48,7 +52,8 @@ This is the **foundation milestone**. What works today:
   the AppImage or Linux binary atomically, or hands off to the Windows installer, then
   restarts Conite. No browser and no manual download.
 
-Next up: per-site virtual hosts, database provisioning and one-click project creation.
+Next up: MySQL/Postgres database provisioning for new sites, more project templates, and
+PHP-FPM instead of the built-in PHP development server behind nginx.
 
 ## Run it
 
@@ -167,6 +172,37 @@ shipping a pre-initialized MariaDB — no separate “Initialize” step is need
 Some distributions start the new service automatically. If that service takes the default
 port, stop the system service or change Conite's port in service settings.
 
+### Creating a project
+
+The **New project** action on Sites (or the Overview) asks for a name and a parent folder.
+Everything else is automatic:
+
+1. Managed PHP is downloaded if this is the first project: the official NTS build from
+   windows.php.net on Windows, or a static CLI build from static-php.dev on Linux and macOS.
+2. Composer is downloaded into Conite's folder.
+3. nginx is installed through the same managed download/package-manager path as the
+   Services page, then started on a loopback port.
+4. `composer create-project laravel/laravel` creates the application.
+5. `.env` gets an `APP_URL`, a SQLite database and the project name; the application key is
+   generated and the first migrations run.
+6. The site is registered with a stable port and started. Conite opens
+   `http://localhost:8100` (or the next free port) in the browser.
+
+The responsibility split is deliberately boring: PHP and Composer live under Conite's data
+folder, nginx stays a supervised service, and the project is an ordinary folder you can open
+in an editor. Nothing is installed system-wide on Windows.
+
+Serving uses PHP's built-in development server as a child process behind an nginx virtual
+host. That keeps the first-project path reliable on both Windows and Unix without requiring
+PHP-FPM configuration; an FPM backend can replace it without changing the project or URL
+model.
+
+Sites added with **Add site** can use the same Start/Open path once they are registered.
+Project creation currently targets Laravel; Rails, Phoenix and Django are still detected but
+not provisioned or served automatically.
+
+
+
 ## Tests
 
 ```sh
@@ -178,8 +214,10 @@ frameworks, the site registry, the installer state machine against fake plans (s
 failure, exit code and binary discovery), a real supervisor round trip against a fake
 service (start, status, stdout/stderr capture, log-file formatting, graceful stop, and the
 actionable "not installed" error), first-start MySQL initialization, live resource
-sampling against a real fake service process, and local HTTP round trips of the updater's
-AppImage/tar replacement and the portable ZIP download/extract/select path. The UI is checked the way Rune intends: render each
+sampling against a real fake service process, site start/stop with a generated nginx vhost,
+managed PHP/Composer provisioning and a real Laravel `create-project`, and local HTTP round
+trips of the updater's AppImage/tar replacement and the portable ZIP
+download/extract/select path. The UI is checked the way Rune intends: render each
 scene headlessly to a PNG and inspect it.
 
 ## Where things live

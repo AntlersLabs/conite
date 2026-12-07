@@ -192,6 +192,9 @@ pub struct Site {
     #[serde(default)]
     pub version: Option<String>,
     pub domain: String,
+    /// The local port nginx serves this project on. Assigned when the site is registered.
+    #[serde(default)]
+    pub port: u16,
     #[serde(default)]
     pub server: WebServer,
     #[serde(default)]
@@ -213,9 +216,16 @@ impl Site {
             framework: detection.framework,
             version: detection.version.clone(),
             domain,
+            port: 0,
             server: WebServer::Nginx,
             created_at: now_secs() as i64,
         }
+    }
+
+    /// The URL Conite's local server exposes. A port is always assigned before a site is
+    /// served; existing configs are migrated at startup.
+    pub fn url(&self) -> String {
+        format!("http://localhost:{}", self.port)
     }
 
     pub fn label(&self) -> String {

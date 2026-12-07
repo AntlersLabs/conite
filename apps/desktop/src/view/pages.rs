@@ -3,8 +3,8 @@
 use std::collections::VecDeque;
 
 use conite_core::{
-    Appearance, Category, InstallState, RuntimeInfo, ServiceKind, ServiceResource, ServiceSnapshot,
-    ServiceStatus, Site,
+    Appearance, Category, Framework, InstallState, RuntimeInfo, ServiceKind, ServiceResource,
+    ServiceSnapshot, ServiceStatus, Site,
 };
 use conite_ui::brands;
 use conite_ui::components::{
@@ -617,14 +617,25 @@ fn sites_section(s: &ConiteApp, p: &Pal, k: &Kit, dark: bool) -> El {
             p,
             &ic::GLOBE,
             "No sites yet",
-            "Add a Laravel, Rails, Phoenix or Django folder and Conite will recognise it.",
-            Some(action_button(
-                k,
-                "Add your first site",
-                ButtonVariant::Submit,
-                Some(&ic::PLUS),
-                |s, _tx| s.open_add_site(),
-            )),
+            "Create a Laravel app and Conite provisions PHP, nginx and the database for you. You can also add an existing project folder.",
+            Some(
+                row()
+                    .gap(6.0)
+                    .child(action_button(
+                        k,
+                        "Create a project",
+                        ButtonVariant::Submit,
+                        Some(&ic::PLUS),
+                        |s, _tx| s.open_new_project(),
+                    ))
+                    .child(action_button(
+                        k,
+                        "Add existing folder",
+                        ButtonVariant::Outline,
+                        Some(&ic::FOLDER_ADD_LEFT),
+                        |s, _tx| s.open_add_site(),
+                    )),
+            ),
         ))
     } else {
         let mut list = card(p).w_full().padding(4.0);
@@ -681,6 +692,16 @@ fn compact_site_row(p: &Pal, k: &Kit, dark: bool, site: &Site) -> El {
         .child(text(site.label()).font(UI_SMALL).color(p.muted))
         .child(icon_action(
             k,
+            &ic::GLOBE,
+            "Open site",
+            IconButtonVariant::Ghost,
+            {
+                let id = site.id;
+                move |s, tx| s.open_site(id, tx)
+            },
+        ))
+        .child(icon_action(
+            k,
             &ic::FOLDER,
             "Open folder",
             IconButtonVariant::Ghost,
@@ -703,7 +724,13 @@ fn quick_actions(s: &ConiteApp, p: &Pal) -> El {
         .child(action_row(
             p,
             &ic::PLUS,
-            "Add a site",
+            "Create a Laravel project",
+            |s: &mut ConiteApp, _| s.open_new_project(),
+        ))
+        .child(action_row(
+            p,
+            &ic::FOLDER_ADD_LEFT,
+            "Add an existing folder",
             |s: &mut ConiteApp, _| s.open_add_site(),
         ))
         .child(action_row(
@@ -1102,13 +1129,18 @@ pub fn sites(s: &ConiteApp, p: &Pal, k: &Kit) -> El {
     if s.sites.is_empty() {
         return scroll_page(
             vec![
-                text("Projects are registered here; Conite reads their manifests on add.".to_owned()).font(UI_SMALL).color(p.muted),
+                text("Create a Laravel app here, or register an existing project folder.".to_owned()).font(UI_SMALL).color(p.muted),
                 card(p).w_full().child(empty(
                     p,
                     &ic::FOLDER_ADD_LEFT,
-                    "Bring in your first project",
-                    "Laravel, Rails, Phoenix and Django are recognised from the folder itself. Nothing is moved or changed on disk.",
-                    Some(action_button(k, "Choose a folder", ButtonVariant::Submit, Some(&ic::FOLDER), |s, _tx| s.open_add_site())),
+                    "Create your first project",
+                    "Herd-style setup: Conite downloads PHP and nginx if needed, creates the app, configures SQLite, runs migrations and serves it. Nothing is installed system-wide.",
+                    Some(
+                        row()
+                            .gap(6.0)
+                            .child(action_button(k, "Create a Laravel project", ButtonVariant::Submit, Some(&ic::PLUS), |s, _tx| s.open_new_project()))
+                            .child(action_button(k, "Add existing folder", ButtonVariant::Outline, Some(&ic::FOLDER), |s, _tx| s.open_add_site())),
+                    ),
                 )),
             ],
         );
@@ -1118,7 +1150,7 @@ pub fn sites(s: &ConiteApp, p: &Pal, k: &Kit) -> El {
     for chunk in s.sites.chunks(2) {
         let mut line = row().w_full().gap(12.0).items_stretch();
         for site in chunk {
-            line = line.child(site_card(p, k, site));
+            line = line.child(site_card(s, p, k, site));
         }
         if chunk.len() == 1 {
             line = line.child(el().grow(1.0));
@@ -1141,13 +1173,19 @@ pub fn sites(s: &ConiteApp, p: &Pal, k: &Kit) -> El {
     scroll_page(children)
 }
 
-fn site_card(p: &Pal, k: &Kit, site: &Site) -> El {
+fn site_card(s: &ConiteApp, p: &Pal, k: &Kit, site: &Site) -> El {
     let (glyph, color) = match framework_brand(site.framework) {
         Some((glyph, id)) => (glyph, brands::brand_color(id, p.dark)),
         None => (&ic::FOLDER, p.icon_muted),
     };
     let path = site.path.clone();
-    let domain = site.domain.clone();
+    let url = site.url();
+    let id = site.id;
+    let running = s.core.site_running(id);
+    let can_serve = matches!(
+        site.framework,
+        Framework::Laravel | Framework::Php | Framework::Static
+    );
     card(p)
         .key(format!("site-card-{}", site.id))
         .grow(1.0)
@@ -1208,13 +1246,35 @@ fn site_card(p: &Pal, k: &Kit, site: &Site) -> El {
                         .radius(6.0)
                         .fill(p.layer2)
                         .child(icon(&ic::GLOBE, 11.0).color(p.icon_muted))
-                        .child(text(domain).font(UI_SMALL).color(p.muted)),
+                        .child(text(url).font(UI_SMALL).color(p.muted)),
                 )
                 .child(el().grow(1.0))
+                .child(if running {
+                    dot(p.success, 8.0)
+                } else if can_serve {
+                    dot(p.faint, 8.0)
+                } else {
+                    dot(p.warning, 8.0)
+                })
                 .child(
-                    text(site.framework.language().to_owned())
-                        .font(UI_SMALL)
-                        .color(p.faint),
+                    text(
+                        if running {
+                            "Serving"
+                        } else if can_serve {
+                            "Stopped"
+                        } else {
+                            "Not served yet"
+                        }
+                        .to_owned(),
+                    )
+                    .font(UI_SMALL)
+                    .color(if running {
+                        p.success
+                    } else if can_serve {
+                        p.faint
+                    } else {
+                        p.warning
+                    }),
                 ),
         )
         .child(el().h(1.0).w_full().fill(p.border))
@@ -1223,6 +1283,21 @@ fn site_card(p: &Pal, k: &Kit, site: &Site) -> El {
                 .w_full()
                 .items_center()
                 .gap(6.0)
+                .child(if can_serve {
+                    action_button(
+                        k,
+                        if running { "Open" } else { "Start" },
+                        ButtonVariant::Submit,
+                        Some(&ic::GLOBE),
+                        move |s, tx| s.open_site(id, tx),
+                    )
+                } else {
+                    Button::new("Not served yet")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .disabled(true)
+                        .build(k)
+                })
                 .child(action_button(
                     k,
                     "Open folder",
@@ -1231,7 +1306,17 @@ fn site_card(p: &Pal, k: &Kit, site: &Site) -> El {
                     move |s, tx| s.open_path(tx, &path),
                 ))
                 .child(el().grow(1.0))
-                .child(text("Local".to_owned()).font(UI_SMALL).color(p.faint)),
+                .child(if running {
+                    action_button(
+                        k,
+                        "Stop",
+                        ButtonVariant::Ghost,
+                        Some(&ic::STOP),
+                        move |s, tx| s.stop_site(id, tx),
+                    )
+                } else {
+                    text("PHP + nginx".to_owned()).font(UI_SMALL).color(p.faint)
+                }),
         )
 }
 
@@ -1251,7 +1336,7 @@ pub fn runtimes(s: &ConiteApp, p: &Pal, dark: bool) -> El {
                 .child(icon(&ic::INFO, 15.0).color(p.icon_muted))
                 .child(
                     text(
-                        "Conite uses the toolchains already on this machine. Managed runtime downloads arrive with the provisioning engine."
+                        "PHP is provisioned by Conite for projects. The other toolchains are discovered from your PATH; managed downloads for them can come later."
                             .to_owned(),
                     )
                     .font(UI_SMALL)

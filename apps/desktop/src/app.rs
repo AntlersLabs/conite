@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
 use conite_core::{
-    Appearance, Conite, CoreEvent, LogLine, ResourceSnapshot, RuntimeInfo, ServiceKind,
-    ServiceSettings, ServiceSnapshot, ServiceStatus, Settings, Site, UpdateInfo,
-    update::InstallOutcome,
+    Appearance, Conite, CoreEvent, LogLine, ProjectEvent, ProjectOutcome, ProjectRequest,
+    ResourceSnapshot, RuntimeInfo, ServiceKind, ServiceSettings, ServiceSnapshot, ServiceStatus,
+    Settings, Site, UpdateInfo, update::InstallOutcome,
 };
 use rune::{Image, TextEdit, Tx};
 
@@ -40,7 +40,7 @@ impl Page {
             Page::Overview => "Your local stack at a glance.",
             Page::Services => "Start, stop and inspect the engines behind your projects.",
             Page::Resources => "Live CPU and memory for every service.",
-            Page::Sites => "Projects Conite has discovered on this machine.",
+            Page::Sites => "Create projects or bring existing ones in, then serve them locally.",
             Page::Runtimes => "The language toolchains your projects can use.",
             Page::Logs => "Live output from every service.",
             Page::Settings => "Appearance, startup and where Conite keeps its files.",
@@ -72,6 +72,21 @@ pub struct AddSiteForm {
     pub error: Option<String>,
 }
 
+pub struct NewProjectForm {
+    pub name: TextEdit,
+    pub parent: TextEdit,
+    pub error: Option<String>,
+}
+
+pub struct ProjectCreation {
+    pub name: String,
+    pub stage: String,
+    pub progress: Option<f32>,
+    pub lines: VecDeque<String>,
+    pub outcome: Option<ProjectOutcome>,
+    pub error: Option<String>,
+}
+
 pub struct ServiceForm {
     pub kind: ServiceKind,
     pub port: TextEdit,
@@ -82,6 +97,8 @@ pub struct ServiceForm {
 
 pub enum Modal {
     AddSite(Box<AddSiteForm>),
+    NewProject(Box<NewProjectForm>),
+    Project(Box<ProjectCreation>),
     Service(Box<ServiceForm>),
     Install(ServiceKind),
     Theme,
@@ -211,6 +228,20 @@ impl ConiteApp {
         })));
     }
 
+    pub fn open_new_project(&mut self) {
+        let mut parent = TextEdit::default();
+        parent.replace_text(
+            conite_core::paths::suggested_project_root()
+                .to_string_lossy()
+                .to_string(),
+        );
+        self.modal = Some(Modal::NewProject(Box::new(NewProjectForm {
+            name: TextEdit::default(),
+            parent,
+            error: None,
+        })));
+    }
+
     pub fn open_service(&mut self, kind: ServiceKind) {
         let settings: ServiceSettings = self.core.service_settings(kind);
         let mut port = TextEdit::default();
@@ -256,6 +287,66 @@ impl ConiteApp {
                 form.error = None;
             }
         });
+    }
+
+    pub fn submit_project(&mut self, _tx: &mut Tx) {
+        let Some(Modal::NewProject(form)) = &mut self.modal else {
+            return;
+        };
+        let name = form.name.text.trim().to_owned();
+        if name.is_empty() {
+            form.error = Some("Give the project a name.".to_owned());
+            return;
+        }
+        let parent = conite_core::paths::expand_home(&form.parent.text);
+        if form.parent.text.trim().is_empty() {
+            form.error = Some("Choose where the project should be created.".to_owned());
+            return;
+        }
+        match self.core.create_project(ProjectRequest {
+            name: name.clone(),
+            parent,
+        }) {
+            Ok(()) => {
+                self.modal = Some(Modal::Project(Box::new(ProjectCreation {
+                    name,
+                    stage: "Preparing the development environment".to_owned(),
+                    progress: Some(0.0),
+                    lines: VecDeque::new(),
+                    outcome: None,
+                    error: None,
+                })));
+            }
+            Err(error) => form.error = Some(error),
+        }
+    }
+
+    pub fn browse_project_parent(&mut self, tx: &mut Tx) {
+        let options = rune::FileDialogOptions {
+            title: "Choose where to create the project".to_owned(),
+            ..Default::default()
+        };
+        tx.open_folder(options, |s: &mut ConiteApp, result, _tx| {
+            if let Ok(Some(path)) = result
+                && let Some(Modal::NewProject(form)) = &mut s.modal
+            {
+                form.parent.replace_text(path.to_string_lossy().to_string());
+                form.error = None;
+            }
+        });
+    }
+
+    pub fn open_site(&mut self, id: u64, tx: &mut Tx) {
+        if let Some(site) = self.sites.iter().find(|site| site.id == id) {
+            self.toast(format!("Starting {}…", site.name), false, tx.clock());
+        }
+        self.core.open_site(id);
+    }
+
+    pub fn stop_site(&mut self, id: u64, tx: &mut Tx) {
+        self.core.stop_site(id);
+        self.refresh_sites();
+        self.toast("Site stopped.", false, tx.clock());
     }
 
     pub fn browse_binary(&mut self, tx: &mut Tx) {
@@ -690,6 +781,56 @@ impl ConiteApp {
                     Err(err) => self.toast(format!("Update failed: {err}"), true, now),
                 }
             }
+            CoreEvent::Project(event) => match event {
+                ProjectEvent::Stage { label, progress } => {
+                    if let Some(Modal::Project(project)) = &mut self.modal {
+                        project.stage = label.clone();
+                        project.progress = progress;
+                        if project.lines.back() != Some(&label) {
+                            project.lines.push_back(label);
+                            while project.lines.len() > 24 {
+                                project.lines.pop_front();
+                            }
+                        }
+                    }
+                }
+                ProjectEvent::Done(outcome) => {
+                    if let Some(Modal::Project(project)) = &mut self.modal {
+                        project.stage = "Project ready".to_owned();
+                        project.progress = Some(1.0);
+                        if let Some(warning) = &outcome.warning {
+                            project.error = Some(warning.clone());
+                        }
+                        project.outcome = Some(outcome.clone());
+                    }
+                    self.refresh_sites();
+                    if let Some(url) = &outcome.url {
+                        self.toast(
+                            format!("{} is live at {url}", outcome.site.name),
+                            false,
+                            now,
+                        );
+                        let _ = tx.open_url(url);
+                    } else if let Some(warning) = &outcome.warning {
+                        self.toast(warning.clone(), true, now);
+                    }
+                }
+                ProjectEvent::Failed(error) => {
+                    if let Some(Modal::Project(project)) = &mut self.modal {
+                        project.stage = "Couldn't create the project".to_owned();
+                        project.progress = None;
+                        project.error = Some(error.clone());
+                    }
+                    self.toast(error, true, now);
+                }
+            },
+            CoreEvent::SiteOpened { result, .. } => match result {
+                Ok(url) => {
+                    self.toast(format!("Opening {url}"), false, now);
+                    let _ = tx.open_url(&url);
+                }
+                Err(error) => self.toast(error, true, now),
+            },
             CoreEvent::Resources(snapshot) => {
                 if snapshot.services.is_empty() {
                     self.resource_history.clear();

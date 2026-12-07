@@ -5,7 +5,7 @@
 mod app;
 mod view;
 
-use app::{ConiteApp, Page};
+use app::{ConiteApp, Modal, Page, ProjectCreation};
 use std::collections::VecDeque;
 
 use crate::app::ResourcePoint;
@@ -23,7 +23,9 @@ static FONTS: &[&[u8]] = &[
 type Scene = (&'static str, fn(&mut ConiteApp));
 
 static SCENES: &[Scene] = &[
-    ("overview", |s| s.runtimes = conite_core::probe_runtimes()),
+    ("overview", |s| {
+        s.runtimes = conite_core::probe_runtimes_at(s.core.paths())
+    }),
     ("services", |s| s.page = Page::Services),
     ("resources", |s| {
         s.page = Page::Resources;
@@ -89,13 +91,36 @@ static SCENES: &[Scene] = &[
     ("sites", |s| s.page = Page::Sites),
     ("runtimes", |s| {
         s.page = Page::Runtimes;
-        s.runtimes = conite_core::probe_runtimes();
+        s.runtimes = conite_core::probe_runtimes_at(s.core.paths());
     }),
     ("logs", |s| s.page = Page::Logs),
     ("settings", |s| s.page = Page::Settings),
     ("add-site", |s| {
         s.page = Page::Sites;
         s.open_add_site();
+    }),
+    ("new-project", |s| {
+        s.page = Page::Sites;
+        s.open_new_project();
+    }),
+    ("project-progress", |s| {
+        s.page = Page::Sites;
+        s.modal = Some(Modal::Project(Box::new(ProjectCreation {
+            name: "my-app".to_owned(),
+            stage: "Creating the Laravel project (downloading packages)".to_owned(),
+            progress: Some(0.62),
+            lines: [
+                "Preparing PHP",
+                "Preparing Composer",
+                "Preparing nginx",
+                "Creating the Laravel project",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            outcome: None,
+            error: None,
+        })));
     }),
     ("theme", |s| {
         s.page = Page::Settings;
