@@ -1294,7 +1294,7 @@ impl Conite {
         let settings = self.service_settings(kind);
         // Resolve the binary and prepare its config before the port check, so "not installed"
         // keeps its actionable error instead of being masked by a privileged-port failure.
-        let (mut command, line) = self.build_command(kind, &settings)?;
+        let (mut command, line, binary) = self.build_command(kind, &settings)?;
         if let Some(problem) = port_problem(settings.port) {
             self.push_log(kind, Stream::Stderr, problem.clone());
             return Err(problem);
@@ -1323,7 +1323,11 @@ impl Conite {
                 Ok(())
             }
             Err(err) => {
-                let message = format!("Could not start {}: {err}", kind.name());
+                let message = format!(
+                    "Could not start {} from {}: {err}",
+                    kind.name(),
+                    binary.display()
+                );
                 self.push_log(kind, Stream::Stderr, message.clone());
                 {
                     let mut inner = lock(&self.inner);
@@ -1665,7 +1669,7 @@ impl Conite {
         &self,
         kind: ServiceKind,
         settings: &ServiceSettings,
-    ) -> Result<(Command, String), String> {
+    ) -> Result<(Command, String, PathBuf), String> {
         let binary = resolve_service_binary(&self.paths, settings).ok_or_else(|| {
             format!("{} isn't installed. Install it with your package manager, or point Conite at a binary in service settings.", kind.name())
         })?;
@@ -1761,7 +1765,7 @@ impl Conite {
             command.process_group(0);
         }
         let line = format!("{} {}", binary.display(), args.join(" "));
-        Ok((command, line))
+        Ok((command, line, binary))
     }
 }
 

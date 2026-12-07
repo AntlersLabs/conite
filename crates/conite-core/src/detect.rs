@@ -84,11 +84,11 @@ fn candidate(dir: &Path, name: &str) -> Option<PathBuf> {
         let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_owned());
         for ext in pathext.split(';').filter(|e| !e.is_empty()) {
             let p = dir.join(format!("{name}{}", ext.to_lowercase()));
-            if p.is_file() {
+            if is_executable(&p) {
                 return Some(p);
             }
             let p = dir.join(format!("{name}{ext}"));
-            if p.is_file() {
+            if is_executable(&p) {
                 return Some(p);
             }
         }
@@ -106,7 +106,31 @@ fn is_executable(path: &Path) -> bool {
                 .map(|m| m.permissions().mode() & 0o111 != 0)
                 .unwrap_or(false)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::io::Read as _;
+
+        if !path.is_file() {
+            return false;
+        }
+        // CreateProcess can only launch PE images. A Unix script named "nginx" (common on a
+        // PATH that includes Git Bash/WSL) or a quarantined zero-byte .exe otherwise produces
+        // the opaque "%1 is not a valid Win32 application" error.
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if extension == "bat" || extension == "cmd" {
+            return false;
+        }
+        let mut header = [0u8; 2];
+        std::fs::File::open(path)
+            .and_then(|mut file| file.read_exact(&mut header))
+            .map(|_| &header == b"MZ")
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         path.is_file()
     }
@@ -122,7 +146,7 @@ pub fn resolve_service_binary(paths: &Paths, settings: &ServiceSettings) -> Opti
         .filter(|p| !p.is_empty())
     {
         let path = PathBuf::from(custom);
-        if path.is_file() {
+        if is_executable(&path) {
             return Some(path);
         }
         if custom.contains(std::path::MAIN_SEPARATOR) {
@@ -345,4 +369,42 @@ fn walk(dir: &Path, name: &str, depth: usize, max: usize) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_executables_need_a_pe_header() {
+        let root = std::env::temp_dir().join(format!("conite-detect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("test dir");
+
+        let script = root.join("nginx");
+        std::fs::write(&script, "#!/bin/sh\nexit 0\n").expect("script");
+        assert!(
+            !is_executable(&script),
+            "a Unix script is not a Windows exe"
+        );
+
+        let batch = root.join("nginx.bat");
+        std::fs::write(&batch, "@echo off\r\n").expect("batch");
+        assert!(
+            !is_executable(&batch),
+            "a batch file cannot be spawned directly"
+        );
+
+        let empty = root.join("nginx.exe");
+        std::fs::write(&empty, b"").expect("empty exe");
+        assert!(
+            !is_executable(&empty),
+            "a quarantined zero-byte exe is rejected"
+        );
+
+        std::fs::write(&empty, b"MZ\0\0").expect("pe header");
+        assert!(is_executable(&empty), "a PE image is accepted");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
