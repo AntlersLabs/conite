@@ -11,6 +11,7 @@ pub mod framework;
 pub mod install;
 pub mod logs;
 pub mod paths;
+mod process;
 pub mod runtime;
 pub mod service;
 pub mod update;

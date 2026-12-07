@@ -20,6 +20,7 @@ use crate::install::{
 };
 use crate::logs::{LogLine, Stream};
 use crate::paths::Paths;
+use crate::process::hide_console;
 use crate::runtime::{RuntimeInfo, probe_runtimes};
 use crate::service::{Category, ServiceKind, install_commands};
 use crate::update::{self, UpdateInfo};
@@ -387,6 +388,7 @@ impl Conite {
         } else {
             command.stdout(Stdio::null()).stderr(Stdio::null());
         }
+        hide_console(&mut command);
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(err) => {
@@ -1139,6 +1141,7 @@ impl Conite {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        hide_console(&mut command);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt as _;
@@ -1718,6 +1721,7 @@ fn init_mysql(binary: &Path, data: &Path) -> Result<String, String> {
         if let Some(basedir) = &basedir {
             command.arg(format!("--basedir={}", Paths::unix_style(basedir)));
         }
+        hide_console(&mut command);
         command.output()
     } else {
         let mut command = Command::new(binary);
@@ -1725,7 +1729,9 @@ fn init_mysql(binary: &Path, data: &Path) -> Result<String, String> {
         if let Some(basedir) = &basedir {
             command.arg(format!("--basedir={}", Paths::unix_style(basedir)));
         }
-        command.arg("--initialize-insecure").output()
+        command.arg("--initialize-insecure");
+        hide_console(&mut command);
+        command.output()
     }
     .map_err(|e| format!("Could not run the MySQL initializer: {e}"))?;
     let text = format!(
@@ -1747,7 +1753,8 @@ fn init_mysql(binary: &Path, data: &Path) -> Result<String, String> {
 fn init_postgres(binary: &Path, data: &Path) -> Result<String, String> {
     let initdb = find_near(binary, "initdb")
         .ok_or_else(|| "initdb was not found beside postgres.".to_owned())?;
-    let output = Command::new(initdb)
+    let mut command = Command::new(initdb);
+    command
         .arg("-D")
         .arg(data)
         .arg("-U")
@@ -1756,7 +1763,9 @@ fn init_postgres(binary: &Path, data: &Path) -> Result<String, String> {
         .arg("trust")
         .arg("-E")
         .arg("UTF8")
-        .arg("--locale=C")
+        .arg("--locale=C");
+    hide_console(&mut command);
+    let output = command
         .output()
         .map_err(|e| format!("Could not run initdb: {e}"))?;
     let text = format!(
@@ -1929,6 +1938,7 @@ fn signal(pid: u32, force: bool) {
     if force {
         command.arg("/F");
     }
+    hide_console(&mut command);
     let _ = command.status();
 }
 

@@ -96,7 +96,10 @@ fn version(kind: RuntimeKind, path: &Path) -> Option<String> {
         RuntimeKind::Elixir => &["--version"],
         RuntimeKind::Python => &["--version"],
     };
-    let output = Command::new(path).args(args).output().ok()?;
+    let mut command = Command::new(path);
+    command.args(args);
+    crate::process::hide_console(&mut command);
+    let output = command.output().ok()?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

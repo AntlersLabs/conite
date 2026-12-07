@@ -152,6 +152,10 @@ command or URL before anything runs. Nothing is installed silently.
   service's **Official build → Install** action downloads the vendor build and pins it
   without touching the system package.
 
+  Service processes are started with `CREATE_NO_WINDOW`, so Windows Terminal does not attach
+  a tab to MySQL, PostgreSQL, Redis, Nginx or Apache. Closing a terminal can no longer stop a
+  running service; services stop only from Conite.
+
 Databases initialize automatically on their first start: Conite runs `mysqld
 --initialize-insecure`, `mariadb-install-db` or `initdb` against its own data directory,
 waits for it to finish, and then starts the service. This is the equivalent of Laragon
