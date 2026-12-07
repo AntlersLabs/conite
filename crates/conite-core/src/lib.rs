@@ -26,7 +26,9 @@ pub use framework::{Detection, Framework, detect};
 pub use install::{InstallMethod, InstallPlan, InstallState, plan as install_plan};
 pub use logs::{LogLine, Stream};
 pub use paths::Paths;
-pub use provision::{ProjectEvent, ProjectOutcome, ProjectRequest, ProjectTemplate, TestFramework};
+pub use provision::{
+    ProjectEvent, ProjectKind, ProjectOutcome, ProjectRequest, ProjectTemplate, TestFramework,
+};
 pub use resources::{ResourceSnapshot, ServiceResource};
 pub use runtime::{RuntimeInfo, RuntimeKind, probe_runtimes, probe_runtimes_at};
 pub use service::{Category, ServiceKind};

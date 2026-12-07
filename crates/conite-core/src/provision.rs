@@ -92,10 +92,51 @@ impl TestFramework {
     }
 }
 
+/// The project types Conite can create end to end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectKind {
+    Laravel,
+    Axum,
+    Actix,
+}
+
+impl ProjectKind {
+    pub const ALL: [ProjectKind; 3] = [ProjectKind::Laravel, ProjectKind::Axum, ProjectKind::Actix];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ProjectKind::Laravel => "Laravel",
+            ProjectKind::Axum => "Axum",
+            ProjectKind::Actix => "Actix Web",
+        }
+    }
+
+    pub fn detail(self) -> &'static str {
+        match self {
+            ProjectKind::Laravel => "PHP + your choice of starter kit",
+            ProjectKind::Axum => "Rust + Axum + Tokio",
+            ProjectKind::Actix => "Rust + Actix Web",
+        }
+    }
+
+    pub fn is_rust(self) -> bool {
+        matches!(self, ProjectKind::Axum | ProjectKind::Actix)
+    }
+
+    pub fn package_name(self) -> &'static str {
+        match self {
+            ProjectKind::Laravel => "laravel/laravel",
+            ProjectKind::Axum => "axum",
+            ProjectKind::Actix => "actix-web",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ProjectRequest {
     pub name: String,
     pub parent: PathBuf,
+    pub kind: ProjectKind,
     pub template: ProjectTemplate,
     pub test_framework: TestFramework,
 }
@@ -653,6 +694,346 @@ fn path_with(extra: &[PathBuf]) -> std::ffi::OsString {
     }
     std::env::join_paths(paths)
         .unwrap_or_else(|_| extra.first().cloned().unwrap_or_default().into_os_string())
+}
+
+struct RustupRelease {
+    file: &'static str,
+    url: &'static str,
+}
+
+#[cfg(windows)]
+fn rustup_release() -> RustupRelease {
+    RustupRelease {
+        file: "rustup-init.exe",
+        url: "https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe",
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn rustup_release() -> RustupRelease {
+    RustupRelease {
+        file: "rustup-init",
+        url: "https://static.rust-lang.org/rustup/dist/aarch64-unknown-linux-gnu/rustup-init",
+    }
+}
+
+#[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
+fn rustup_release() -> RustupRelease {
+    RustupRelease {
+        file: "rustup-init",
+        url: "https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init",
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn rustup_release() -> RustupRelease {
+    RustupRelease {
+        file: "rustup-init",
+        url: "https://static.rust-lang.org/rustup/dist/aarch64-apple-darwin/rustup-init",
+    }
+}
+
+#[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+fn rustup_release() -> RustupRelease {
+    RustupRelease {
+        file: "rustup-init",
+        url: "https://static.rust-lang.org/rustup/dist/x86_64-apple-darwin/rustup-init",
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RustRuntime {
+    pub cargo: PathBuf,
+    pub cargo_home: PathBuf,
+    pub rustup_home: PathBuf,
+    pub version: String,
+}
+
+fn rust_homes(paths: &Paths) -> (PathBuf, PathBuf) {
+    (
+        paths.bin_dir.join("rust/cargo"),
+        paths.bin_dir.join("rust/rustup"),
+    )
+}
+
+fn rust_cargo_path(cargo_home: &Path) -> PathBuf {
+    cargo_home.join(if cfg!(windows) {
+        "bin/cargo.exe"
+    } else {
+        "bin/cargo"
+    })
+}
+
+fn rust_env(command: &mut Command, runtime: &RustRuntime) {
+    command
+        .env("RUSTUP_HOME", &runtime.rustup_home)
+        .env("CARGO_HOME", &runtime.cargo_home)
+        .env("PATH", path_with(&[runtime.cargo_home.join("bin")]));
+}
+
+/// The managed Rust toolchain, if it is installed and cargo actually runs.
+pub fn installed_rust(paths: &Paths) -> Option<RustRuntime> {
+    let (cargo_home, rustup_home) = rust_homes(paths);
+    let cargo = rust_cargo_path(&cargo_home);
+    if !cargo.is_file() {
+        return None;
+    }
+    let runtime = RustRuntime {
+        cargo,
+        cargo_home,
+        rustup_home,
+        version: String::new(),
+    };
+    let mut command = Command::new(&runtime.cargo);
+    command.args(["--version"]);
+    rust_env(&mut command, &runtime);
+    hide_console(&mut command);
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let version = first_version(&text).unwrap_or_else(|| "stable".to_owned());
+    Some(RustRuntime { version, ..runtime })
+}
+
+fn first_version(text: &str) -> Option<String> {
+    for word in text.split_whitespace() {
+        let word = word.trim_start_matches('v');
+        let core: String = word
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        if core.matches('.').count() >= 1 && core.chars().next().is_some_and(|c| c.is_ascii_digit())
+        {
+            return Some(core.trim_end_matches('.').to_owned());
+        }
+    }
+    None
+}
+
+/// Install a per-user Rust toolchain into Conite's folder with the official rustup-init.
+/// No system package manager or administrator password is involved.
+pub fn ensure_rust(paths: &Paths, progress: Progress<'_>) -> Result<RustRuntime, String> {
+    if let Some(runtime) = installed_rust(paths) {
+        progress("Rust is ready", Some(1.0));
+        return Ok(runtime);
+    }
+    let release = rustup_release();
+    let downloads = paths.data_dir.join("downloads");
+    fs::create_dir_all(&downloads)
+        .map_err(|error| format!("Couldn't create {}: {error}", downloads.display()))?;
+    let installer = downloads.join(release.file);
+    progress("Downloading the Rust toolchain installer", Some(0.0));
+    crate::update::download(release.url, &installer, &mut |done, total| {
+        let fraction = total
+            .filter(|total| *total > 0)
+            .map(|total| done as f32 / total as f32);
+        progress(
+            "Downloading the Rust toolchain installer",
+            fraction.map(|fraction| fraction * 0.20),
+        );
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = fs::set_permissions(&installer, fs::Permissions::from_mode(0o755));
+    }
+    let (cargo_home, rustup_home) = rust_homes(paths);
+    fs::create_dir_all(&cargo_home)
+        .map_err(|error| format!("Couldn't create {}: {error}", cargo_home.display()))?;
+    fs::create_dir_all(&rustup_home)
+        .map_err(|error| format!("Couldn't create {}: {error}", rustup_home.display()))?;
+    progress("Installing Rust (this can take a few minutes)", None);
+    let mut command = Command::new(&installer);
+    command
+        .args([
+            "-y",
+            "--no-modify-path",
+            "--profile",
+            "minimal",
+            "--default-toolchain",
+            "stable",
+        ])
+        .env("RUSTUP_HOME", &rustup_home)
+        .env("CARGO_HOME", &cargo_home)
+        .env("PATH", path_with(&[cargo_home.join("bin")]))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_console(&mut command);
+    let output = command
+        .output()
+        .map_err(|error| format!("Couldn't run rustup-init: {error}"))?;
+    let _ = fs::remove_file(&installer);
+    if !output.status.success() {
+        return Err(format!(
+            "The Rust toolchain couldn't be installed.\n{}",
+            output_tail(&output)
+        ));
+    }
+    installed_rust(paths).ok_or_else(|| {
+        "rustup finished, but cargo still didn't run. On Windows, Rust needs the Visual Studio C++ Build Tools.".to_owned()
+    })
+}
+
+fn cargo_package_name(project: &Path) -> Option<String> {
+    let text = fs::read_to_string(project.join("Cargo.toml")).ok()?;
+    let mut in_package = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_package = line == "[package]";
+            continue;
+        }
+        if in_package
+            && let Some(rest) = line.strip_prefix("name")
+            && let Some(value) = rest.split('=').nth(1)
+        {
+            let value = value.trim().trim_matches('"');
+            if !value.is_empty() {
+                return Some(value.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn rust_binary(project: &Path) -> Option<PathBuf> {
+    let name = cargo_package_name(project)?;
+    let binary = project.join("target/release").join(if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name
+    });
+    Some(binary)
+}
+
+/// Run an incremental release build and return the executable path.
+pub fn build_rust(
+    rust: &RustRuntime,
+    project: &Path,
+    progress: Progress<'_>,
+) -> Result<PathBuf, String> {
+    progress("Building the Rust project", None);
+    let mut command = Command::new(&rust.cargo);
+    command
+        .args(["build", "--release"])
+        .current_dir(project)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    rust_env(&mut command, rust);
+    hide_console(&mut command);
+    let output = command
+        .output()
+        .map_err(|error| format!("Couldn't run cargo: {error}"))?;
+    if !output.status.success() {
+        let mut message = format!("The Rust build failed.\n{}", output_tail(&output));
+        if cfg!(windows) && message.to_lowercase().contains("link") {
+            message.push_str(
+                "\n\nRust on Windows needs the Visual Studio C++ Build Tools (Desktop development with C++).",
+            );
+        }
+        return Err(message);
+    }
+    rust_binary(project).filter(|path| path.is_file()).ok_or_else(|| {
+        "The Rust build finished but its executable wasn't found. Check the package name in Cargo.toml."
+            .to_owned()
+    })
+}
+
+/// Write a small Axum or Actix Web application and build it.
+pub fn create_rust_project(
+    paths: &Paths,
+    rust: &RustRuntime,
+    target: &Path,
+    _name: &str,
+    kind: ProjectKind,
+    progress: Progress<'_>,
+) -> Result<PathBuf, String> {
+    if target.exists() {
+        return Err(format!("{} already exists.", target.display()));
+    }
+    fs::create_dir_all(target.join("src"))
+        .map_err(|error| format!("Couldn't create {}: {error}", target.display()))?;
+    let slug = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "The project needs a folder name.".to_owned())?;
+    let package = if slug.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+        slug.to_owned()
+    } else {
+        format!("app-{slug}")
+    };
+    let _ = paths;
+    let (manifest, main) = match kind {
+        ProjectKind::Actix => (
+            format!(
+                r#"[package]
+name = "{package}"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+actix-web = "4"
+"#
+            ),
+            r#"use actix_web::{web, App, HttpServer, Responder};
+
+async fn hello() -> impl Responder {
+    "Hello from Conite + Actix Web"
+}
+
+#[actix_web::main]
+async fn main() -> std::io::Result<()> {
+    let port: u16 = std::env::var("PORT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(3000);
+    println!("Actix Web listening on http://127.0.0.1:{port}");
+    HttpServer::new(|| App::new().route("/", web::get().to(hello)))
+        .bind(("127.0.0.1", port))?
+        .run()
+        .await
+}
+"#,
+        ),
+        _ => (
+            format!(
+                r#"[package]
+name = "{package}"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.8"
+tokio = {{ version = "1", features = ["full"] }}
+"#
+            ),
+            r#"use axum::{routing::get, Router};
+
+#[tokio::main]
+async fn main() {
+    let port = std::env::var("PORT").unwrap_or_else(|_| "3000".to_owned());
+    let app = Router::new().route("/", get(|| async { "Hello from Conite + Axum" }));
+    let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}"))
+        .await
+        .expect("bind the Axum listener");
+    println!("Axum listening on http://127.0.0.1:{port}");
+    axum::serve(listener, app).await.expect("run Axum");
+}
+"#,
+        ),
+    };
+    fs::write(target.join("Cargo.toml"), manifest)
+        .map_err(|error| format!("Couldn't write Cargo.toml: {error}"))?;
+    fs::write(target.join("src/main.rs"), main)
+        .map_err(|error| format!("Couldn't write src/main.rs: {error}"))?;
+    fs::write(target.join(".gitignore"), "/target\n")
+        .map_err(|error| format!("Couldn't write .gitignore: {error}"))?;
+    progress(&format!("Building {}", kind.label()), None);
+    build_rust(rust, target, progress)
 }
 /// Create a Laravel application with the official Laravel installer, point it at SQLite,
 /// generate its key and run the initial migrations.

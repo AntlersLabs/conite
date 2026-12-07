@@ -39,10 +39,10 @@ This is the **foundation milestone**. What works today:
 - A live **Resources** page: per-service RAM, CPU and process count, three-minute memory
   sparklines, and system-wide memory pressure. Sampling includes each service's whole
   process tree and runs every two seconds only while something is running.
-- **Create a Laravel project** from the Sites page with React, Vue, Svelte, Livewire or a
-  blank starter kit. Conite downloads managed PHP, Composer, nginx and — for starter kits —
-  Node.js, runs the official Laravel installer and npm build, configures SQLite, runs the
-  first migrations, registers the site and serves it at `http://<name>.localhost`.
+- **Create a Laravel or Rust project** from the Sites page. Laravel offers React, Vue,
+  Svelte, Livewire or blank starter kits; Rust offers Axum or Actix Web. Conite downloads
+  managed PHP, Composer, Node.js, Rust, nginx and the project's dependencies as needed,
+  builds the app, registers the site and serves it at `http://<name>.localhost`.
   No terminal or separate installer is needed on Windows.
 - **Herd migration**: **Import Herd** scans Herd's parked paths and linked-site symlinks and
   registers the projects without moving them. Each site is served at `.localhost` and also
@@ -56,8 +56,9 @@ This is the **foundation milestone**. What works today:
   the AppImage or Linux binary atomically, or hands off to the Windows installer, then
   restarts Conite. No browser and no manual download.
 
-Next up: MySQL/Postgres database provisioning for new sites, Rails/Phoenix/Django project
-creation, and PHP-FPM instead of the built-in PHP development server behind nginx.
+Next up: MySQL/Postgres database provisioning for new sites, Go and
+Rails/Phoenix/Django project creation, and PHP-FPM instead of the built-in PHP development
+server behind nginx.
 
 ## Run it
 
@@ -178,8 +179,10 @@ port, stop the system service or change Conite's port in service settings.
 
 ### Creating a project
 
-The **New project** action on Sites (or the Overview) asks for a name and a parent folder.
-Everything else is automatic:
+The **New project** action on Sites (or the Overview) asks for a project type, a name and a
+parent folder. Everything else is automatic.
+
+For **Laravel**:
 
 1. Managed PHP is downloaded if this is the first project: the official NTS build from
    windows.php.net on Windows, or a static CLI build from static-php.dev on Linux and macOS.
@@ -193,6 +196,36 @@ Everything else is automatic:
 6. `.env` gets an `APP_URL`, a SQLite database and the project name; the application key is
    generated and the first migrations run.
 7. The site is registered and started. Conite opens its `.localhost` address in the browser.
+
+For **Rust** (Axum or Actix Web):
+
+1. The official `rustup-init` is downloaded into Conite's folder and installs a minimal
+   stable toolchain under `<data>/bin/rust`; no system Rust is required.
+2. Conite writes a small `Cargo.toml`, `src/main.rs` and `.gitignore`.
+3. `cargo build --release` downloads crates and builds the server.
+4. The binary is registered as a site and started on a loopback port behind nginx.
+5. On Windows, Rust still needs the Microsoft Visual Studio C++ Build Tools; the project
+   dialog says so before anything downloads.
+
+### Managed resources
+
+Conite's Windows path is fully managed; nothing is installed system-wide:
+
+| Resource | Source |
+|---|---|
+| MySQL | Oracle archive CDN |
+| PostgreSQL | EnterpriseDB Windows binaries |
+| Redis | tporadowski/redis GitHub release |
+| nginx | nginx.org official Windows zip |
+| Apache | Apache Lounge |
+| PHP | windows.php.net official NTS zip |
+| Node.js | nodejs.org official zip |
+| Rust | static.rust-lang.org rustup |
+| Composer | getcomposer.org phar |
+
+Linux/macOS also manage PHP, Node.js, Rust and Composer. Their nginx and database services
+use the distro/Homebrew package manager, because nginx and the database vendors do not
+publish generic portable bundles for every Linux distribution.
 
 The responsibility split is deliberately boring: PHP and Composer live under Conite's data
 folder, nginx stays a supervised service, and the project is an ordinary folder you can open
@@ -239,9 +272,9 @@ failure, exit code and binary discovery), a real supervisor round trip against a
 service (start, status, stdout/stderr capture, log-file formatting, graceful stop, and the
 actionable "not installed" error), first-start MySQL initialization, live resource
 sampling against a real fake service process, site start/stop with a generated nginx vhost,
-managed PHP/Composer provisioning and a real Laravel `create-project`, and local HTTP round
-trips of the updater's AppImage/tar replacement and the portable ZIP
-download/extract/select path. The UI is checked the way Rune intends: render each
+managed PHP/Composer/Node/Rust provisioning, real Laravel and React starter-kit creation,
+a real Axum/Actix build, and local HTTP round trips of the updater's AppImage/tar
+replacement and the portable ZIP download/extract/select path. The UI is checked the way Rune intends: render each
 scene headlessly to a PNG and inspect it.
 
 ## Where things live

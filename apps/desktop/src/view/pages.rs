@@ -724,7 +724,7 @@ fn quick_actions(s: &ConiteApp, p: &Pal) -> El {
         .child(action_row(
             p,
             &ic::PLUS,
-            "Create a Laravel project",
+            "Create a project",
             |s: &mut ConiteApp, _| s.open_new_project(),
         ))
         .child(action_row(
@@ -1129,7 +1129,7 @@ pub fn sites(s: &ConiteApp, p: &Pal, k: &Kit) -> El {
     if s.sites.is_empty() {
         return scroll_page(
             vec![
-                text("Create a Laravel app here, or register an existing project folder.".to_owned()).font(UI_SMALL).color(p.muted),
+                text("Create a Laravel or Rust project here, or register an existing project folder.".to_owned()).font(UI_SMALL).color(p.muted),
                 card(p).w_full().child(empty(
                     p,
                     &ic::FOLDER_ADD_LEFT,
@@ -1138,7 +1138,7 @@ pub fn sites(s: &ConiteApp, p: &Pal, k: &Kit) -> El {
                     Some(
                         row()
                             .gap(6.0)
-                            .child(action_button(k, "Create a Laravel project", ButtonVariant::Submit, Some(&ic::PLUS), |s, _tx| s.open_new_project()))
+                            .child(action_button(k, "Create a project", ButtonVariant::Submit, Some(&ic::PLUS), |s, _tx| s.open_new_project()))
                             .child(action_button(k, "Add existing folder", ButtonVariant::Outline, Some(&ic::FOLDER), |s, _tx| s.open_add_site())),
                     ),
                 )),
@@ -1184,7 +1184,7 @@ fn site_card(s: &ConiteApp, p: &Pal, k: &Kit, site: &Site) -> El {
     let running = s.core.site_running(id);
     let can_serve = matches!(
         site.framework,
-        Framework::Laravel | Framework::Php | Framework::Static
+        Framework::Laravel | Framework::Php | Framework::Rust | Framework::Static
     );
     card(p)
         .key(format!("site-card-{}", site.id))
@@ -1336,7 +1336,7 @@ pub fn runtimes(s: &ConiteApp, p: &Pal, dark: bool) -> El {
                 .child(icon(&ic::INFO, 15.0).color(p.icon_muted))
                 .child(
                     text(
-                        "PHP is provisioned by Conite for projects. The other toolchains are discovered from your PATH; managed downloads for them can come later."
+                        "Conite downloads PHP, Node.js and Rust into its own folder when a project needs them. Ruby, Elixir and Python are discovered from your PATH."
                             .to_owned(),
                     )
                     .font(UI_SMALL)

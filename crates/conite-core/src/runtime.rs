@@ -13,15 +13,17 @@ use crate::paths::Paths;
 pub enum RuntimeKind {
     Php,
     Node,
+    Rust,
     Ruby,
     Elixir,
     Python,
 }
 
 impl RuntimeKind {
-    pub const ALL: [RuntimeKind; 5] = [
+    pub const ALL: [RuntimeKind; 6] = [
         RuntimeKind::Php,
         RuntimeKind::Node,
+        RuntimeKind::Rust,
         RuntimeKind::Ruby,
         RuntimeKind::Elixir,
         RuntimeKind::Python,
@@ -31,6 +33,7 @@ impl RuntimeKind {
         match self {
             RuntimeKind::Php => "PHP",
             RuntimeKind::Node => "Node.js",
+            RuntimeKind::Rust => "Rust",
             RuntimeKind::Ruby => "Ruby",
             RuntimeKind::Elixir => "Elixir",
             RuntimeKind::Python => "Python",
@@ -41,6 +44,7 @@ impl RuntimeKind {
         match self {
             RuntimeKind::Php => &["php"],
             RuntimeKind::Node => &["node"],
+            RuntimeKind::Rust => &["cargo"],
             RuntimeKind::Ruby => &["ruby"],
             RuntimeKind::Elixir => &["elixir"],
             RuntimeKind::Python => &["python3", "python"],
@@ -51,6 +55,7 @@ impl RuntimeKind {
         match self {
             RuntimeKind::Php => "Laravel, Symfony, WordPress",
             RuntimeKind::Node => "Vite, Inertia, front-end tooling",
+            RuntimeKind::Rust => "Axum, Actix Web, Rust services",
             RuntimeKind::Ruby => "Rails, Ruby projects",
             RuntimeKind::Elixir => "Phoenix, Mix tasks",
             RuntimeKind::Python => "Django, FastAPI, scripts",
@@ -98,6 +103,17 @@ fn probe(kind: RuntimeKind) -> RuntimeInfo {
 }
 
 fn probe_at(kind: RuntimeKind, paths: &Paths) -> RuntimeInfo {
+    if kind == RuntimeKind::Rust
+        && let Some(rust) = crate::provision::installed_rust(paths)
+    {
+        return RuntimeInfo {
+            kind,
+            name: kind.name(),
+            serves: kind.serves(),
+            version: Some(rust.version),
+            path: Some(rust.cargo),
+        };
+    }
     let path = kind
         .binaries()
         .iter()
@@ -117,6 +133,7 @@ fn version(kind: RuntimeKind, path: &Path) -> Option<String> {
     let args: &[&str] = match kind {
         RuntimeKind::Php => &["-r", "echo PHP_VERSION;"],
         RuntimeKind::Node => &["--version"],
+        RuntimeKind::Rust => &["--version"],
         RuntimeKind::Ruby => &["--version"],
         RuntimeKind::Elixir => &["--version"],
         RuntimeKind::Python => &["--version"],

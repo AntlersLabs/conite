@@ -267,7 +267,11 @@ impl Site {
         let public = self.path.join("public");
         if matches!(
             self.framework,
-            Framework::Laravel | Framework::Rails | Framework::Phoenix | Framework::Static
+            Framework::Laravel
+                | Framework::Rails
+                | Framework::Phoenix
+                | Framework::Rust
+                | Framework::Static
         ) && public.is_dir()
         {
             public

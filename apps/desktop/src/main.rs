@@ -9,7 +9,9 @@ use app::{ConiteApp, Modal, Page, ProjectCreation};
 use std::collections::VecDeque;
 
 use crate::app::ResourcePoint;
-use conite_core::{ResourceSnapshot, ServiceKind, ServiceResource, ServiceStatus, UpdateInfo};
+use conite_core::{
+    ProjectKind, ResourceSnapshot, ServiceKind, ServiceResource, ServiceStatus, UpdateInfo,
+};
 use rune::{App, AppSpec};
 
 /// Inter carries the UI; CommitMono carries paths, ports and logs. Both ship beside the binary.
@@ -102,6 +104,13 @@ static SCENES: &[Scene] = &[
     ("new-project", |s| {
         s.page = Page::Sites;
         s.open_new_project();
+    }),
+    ("new-rust-project", |s| {
+        s.page = Page::Sites;
+        s.open_new_project();
+        if let Some(Modal::NewProject(form)) = &mut s.modal {
+            form.kind = ProjectKind::Axum;
+        }
     }),
     ("project-progress", |s| {
         s.page = Page::Sites;

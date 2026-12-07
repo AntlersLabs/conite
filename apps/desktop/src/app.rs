@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
 use conite_core::{
-    Appearance, Conite, CoreEvent, LogLine, ProjectEvent, ProjectOutcome, ProjectRequest,
-    ProjectTemplate, ResourceSnapshot, RuntimeInfo, ServiceKind, ServiceSettings, ServiceSnapshot,
-    ServiceStatus, Settings, Site, TestFramework, UpdateInfo, update::InstallOutcome,
+    Appearance, Conite, CoreEvent, LogLine, ProjectEvent, ProjectKind, ProjectOutcome,
+    ProjectRequest, ProjectTemplate, ResourceSnapshot, RuntimeInfo, ServiceKind, ServiceSettings,
+    ServiceSnapshot, ServiceStatus, Settings, Site, TestFramework, UpdateInfo,
+    update::InstallOutcome,
 };
 use rune::{Image, TextEdit, Tx};
 
@@ -75,6 +76,7 @@ pub struct AddSiteForm {
 pub struct NewProjectForm {
     pub name: TextEdit,
     pub parent: TextEdit,
+    pub kind: ProjectKind,
     pub template: ProjectTemplate,
     pub test_framework: TestFramework,
     pub error: Option<String>,
@@ -240,6 +242,7 @@ impl ConiteApp {
         self.modal = Some(Modal::NewProject(Box::new(NewProjectForm {
             name: TextEdit::default(),
             parent,
+            kind: ProjectKind::Laravel,
             template: ProjectTemplate::React,
             test_framework: TestFramework::Pest,
             error: None,
@@ -307,11 +310,13 @@ impl ConiteApp {
             form.error = Some("Choose where the project should be created.".to_owned());
             return;
         }
+        let kind = form.kind;
         let template = form.template;
         let test_framework = form.test_framework;
         match self.core.create_project(ProjectRequest {
             name: name.clone(),
             parent,
+            kind,
             template,
             test_framework,
         }) {

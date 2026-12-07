@@ -1,7 +1,8 @@
 //! Dialogs: add a site, tune a service, install help, theme gallery and removal.
 
 use conite_core::{
-    InstallMethod, InstallState, ProjectTemplate, ServiceKind, ServiceStatus, TestFramework,
+    InstallMethod, InstallState, ProjectKind, ProjectTemplate, ServiceKind, ServiceStatus,
+    TestFramework,
 };
 use conite_ui::brands;
 use conite_ui::components::{badge, tile};
@@ -118,6 +119,26 @@ fn new_project(p: &Pal, k: &Kit, form: &crate::app::NewProjectForm, layers: &mut
         })
         .build(k);
 
+    let mut kinds = row().w_full().gap(5.0);
+    for kind in ProjectKind::ALL {
+        let selected = form.kind == kind;
+        kinds = kinds.child(
+            Button::new(kind.label())
+                .variant(if selected {
+                    ButtonVariant::Submit
+                } else {
+                    ButtonVariant::Outline
+                })
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut ConiteApp| {
+                    if let Some(Modal::NewProject(form)) = &mut s.modal {
+                        form.kind = kind;
+                        form.error = None;
+                    }
+                })
+                .build(k),
+        );
+    }
     let mut templates = row().w_full().gap(5.0);
     for template in ProjectTemplate::ALL {
         let selected = form.template == template;
@@ -159,19 +180,43 @@ fn new_project(p: &Pal, k: &Kit, form: &crate::app::NewProjectForm, layers: &mut
         );
     }
 
+    let mut badges = row().w_full().gap(6.0);
+    if form.kind.is_rust() {
+        badges = badges
+            .child(badge(k, "Rust"))
+            .child(badge(k, "nginx"))
+            .child(badge(k, form.kind.label()));
+    } else {
+        badges = badges
+            .child(badge(k, "Laravel"))
+            .child(badge(k, "PHP 8.4"))
+            .child(badge(k, "SQLite"));
+    }
     let mut body = col().w_full().padding(16.0).gap(14.0);
+    body = body.child(badges).child(field(p, "Project type", kinds));
+    if form.kind.is_rust() {
+        body = body
+            .child(text(form.kind.detail().to_owned()).font(UI_SMALL).color(p.muted))
+            .child(
+                text(
+                    "Rust and the crates this project needs are downloaded automatically. On Windows, Rust also needs the Visual Studio C++ Build Tools installed."
+                        .to_owned(),
+                )
+                .font(UI_SMALL)
+                .color(p.faint)
+                .wrap(),
+            );
+    } else {
+        body = body
+            .child(field(p, "Starter kit", templates))
+            .child(
+                text(form.template.detail().to_owned())
+                    .font(UI_SMALL)
+                    .color(p.muted),
+            )
+            .child(field(p, "Testing", tests));
+    }
     body = body
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(badge(k, "Laravel"))
-                .child(badge(k, "PHP 8.4"))
-                .child(badge(k, "SQLite")),
-        )
-        .child(field(p, "Starter kit", templates))
-        .child(text(form.template.detail().to_owned()).font(UI_SMALL).color(p.muted))
-        .child(field(p, "Testing", tests))
         .child(field(p, "Project name", name))
         .child(field(
             p,
@@ -200,10 +245,13 @@ fn new_project(p: &Pal, k: &Kit, form: &crate::app::NewProjectForm, layers: &mut
                         .color(p.text),
                 )
                 .child(
-                    text(
+                    text(if form.kind.is_rust() {
+                        "Rust, nginx and the project's crates are downloaded automatically. Conite writes a small web app, builds it with cargo, registers the site and starts it. No terminal or separate installer is needed."
+                            .to_owned()
+                    } else {
                         "PHP, Composer, nginx and — for starter kits — Node.js are downloaded automatically if they are missing. Conite creates the app, runs npm install/build when needed, configures SQLite, runs the first migrations and starts the site. No terminal or separate installer is needed."
-                            .to_owned(),
-                    )
+                            .to_owned()
+                    })
                     .font(UI_SMALL)
                     .color(p.muted)
                     .wrap(),
@@ -221,8 +269,8 @@ fn new_project(p: &Pal, k: &Kit, form: &crate::app::NewProjectForm, layers: &mut
         false,
     ));
 
-    base_dialog("new-project", "Create a Laravel project")
-        .description("Pick a starter kit, name it, and Conite does the rest.")
+    base_dialog("new-project", "Create a project")
+        .description("Pick a stack, name it, and Conite does the rest.")
         .width(560.0)
         .child(body)
         .build(k, layers);

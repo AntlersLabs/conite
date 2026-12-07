@@ -12,6 +12,7 @@ pub enum Framework {
     Phoenix,
     Django,
     Php,
+    Rust,
     Node,
     Ruby,
     Elixir,
@@ -29,6 +30,7 @@ impl Framework {
             Framework::Phoenix => "Phoenix",
             Framework::Django => "Django",
             Framework::Php => "PHP",
+            Framework::Rust => "Rust",
             Framework::Node => "Node.js",
             Framework::Ruby => "Ruby",
             Framework::Elixir => "Elixir",
@@ -41,6 +43,7 @@ impl Framework {
     pub fn language(self) -> &'static str {
         match self {
             Framework::Laravel | Framework::Php => "PHP",
+            Framework::Rust => "Rust",
             Framework::Rails | Framework::Ruby => "Ruby",
             Framework::Phoenix | Framework::Elixir => "Elixir",
             Framework::Django | Framework::Python => "Python",
@@ -64,6 +67,7 @@ impl Framework {
             Framework::Rails => Some("rails"),
             Framework::Phoenix => Some("phoenix"),
             Framework::Django => Some("django"),
+            Framework::Rust => Some("rust"),
             _ => None,
         }
     }
@@ -89,6 +93,7 @@ pub fn detect(path: &Path) -> Detection {
     let read = |name: &str| std::fs::read_to_string(path.join(name)).ok();
 
     let composer = read("composer.json");
+    let cargo = read("Cargo.toml");
     let artisan = path.join("artisan").is_file();
     let gemfile = read("Gemfile");
     let mix = read("mix.exs");
@@ -128,6 +133,19 @@ pub fn detect(path: &Path) -> Detection {
         return Detection {
             framework: Framework::Django,
             version: python_version(&requirements, &pyproject),
+        };
+    }
+    if cargo.is_some() {
+        return Detection {
+            framework: Framework::Rust,
+            version: cargo.as_deref().and_then(|manifest| {
+                manifest.lines().find_map(|line| {
+                    line.trim()
+                        .strip_prefix("rust-version")
+                        .and_then(|rest| rest.split('=').nth(1))
+                        .map(|value| value.trim().trim_matches('"').to_owned())
+                })
+            }),
         };
     }
     if composer.is_some() || artisan {

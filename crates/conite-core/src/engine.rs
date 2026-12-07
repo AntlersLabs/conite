@@ -670,6 +670,7 @@ impl Conite {
             let inner = lock(&self.inner);
             next_site_port(&inner.config.sites)
         };
+        let kind = request.kind;
         let template = request.template;
         let test_framework = request.test_framework;
         let core = self.clone();
@@ -689,55 +690,86 @@ impl Conite {
                     );
                 };
                 let outcome = (|| -> Result<ProjectOutcome, String> {
-                    stage("Preparing PHP", Some(0.02));
-                    let php = {
-                        let mut scaled = |label: &str, percent: Option<f32>| {
-                            stage(label, percent.map(|percent| 0.02 + percent * 0.14));
+                    let web_port;
+                    if kind.is_rust() {
+                        stage("Preparing Rust", Some(0.02));
+                        let rust = {
+                            let mut scaled = |label: &str, percent: Option<f32>| {
+                                stage(label, percent.map(|percent| 0.02 + percent * 0.20));
+                            };
+                            provision::ensure_rust(&core.paths, &mut scaled)?
                         };
-                        provision::ensure_php(&core.paths, &mut scaled)?
-                    };
-                    stage("Preparing Composer", Some(0.17));
-                    let composer = {
-                        let mut scaled = |label: &str, percent: Option<f32>| {
-                            stage(label, percent.map(|percent| 0.17 + percent * 0.07));
-                        };
-                        provision::ensure_composer(&core.paths, &mut scaled)?
-                    };
-                    stage("Preparing nginx", Some(0.25));
-                    core.ensure_service_installed(ServiceKind::Nginx, &mut stage)?;
-                    core.ensure_nginx_running()?;
-                    let web_port = core.service_settings(ServiceKind::Nginx).port;
-                    let provisional_url = format!("http://localhost:{port}");
-                    let node = if template.needs_node() {
-                        stage("Preparing Node.js", Some(0.27));
-                        let mut scaled = |label: &str, percent: Option<f32>| {
-                            stage(label, percent.map(|percent| 0.27 + percent * 0.05));
-                        };
-                        Some(provision::ensure_node(&core.paths, &mut scaled)?)
+                        stage("Preparing nginx", Some(0.24));
+                        core.ensure_service_installed(ServiceKind::Nginx, &mut stage)?;
+                        core.ensure_nginx_running()?;
+                        web_port = core.service_settings(ServiceKind::Nginx).port;
+                        stage("Creating the Rust project", Some(0.30));
+                        {
+                            let mut scaled = |label: &str, percent: Option<f32>| {
+                                stage(label, percent.map(|percent| 0.30 + percent * 0.60));
+                            };
+                            provision::create_rust_project(
+                                &core.paths,
+                                &rust,
+                                &target,
+                                &name,
+                                kind,
+                                &mut scaled,
+                            )?;
+                        }
                     } else {
-                        None
-                    };
-                    stage("Creating the Laravel project", Some(0.32));
-                    {
-                        let mut scaled = |label: &str, percent: Option<f32>| {
-                            stage(label, percent.map(|percent| 0.32 + percent * 0.58));
+                        stage("Preparing PHP", Some(0.02));
+                        let php = {
+                            let mut scaled = |label: &str, percent: Option<f32>| {
+                                stage(label, percent.map(|percent| 0.02 + percent * 0.14));
+                            };
+                            provision::ensure_php(&core.paths, &mut scaled)?
                         };
-                        provision::create_laravel(
-                            &core.paths,
-                            &php,
-                            &composer,
-                            &target,
-                            &name,
-                            &provisional_url,
-                            template,
-                            test_framework,
-                            node.as_ref(),
-                            &mut scaled,
-                        )?;
+                        stage("Preparing Composer", Some(0.17));
+                        let composer = {
+                            let mut scaled = |label: &str, percent: Option<f32>| {
+                                stage(label, percent.map(|percent| 0.17 + percent * 0.07));
+                            };
+                            provision::ensure_composer(&core.paths, &mut scaled)?
+                        };
+                        stage("Preparing nginx", Some(0.25));
+                        core.ensure_service_installed(ServiceKind::Nginx, &mut stage)?;
+                        core.ensure_nginx_running()?;
+                        web_port = core.service_settings(ServiceKind::Nginx).port;
+                        let provisional_url = format!("http://localhost:{port}");
+                        let node = if template.needs_node() {
+                            stage("Preparing Node.js", Some(0.27));
+                            let mut scaled = |label: &str, percent: Option<f32>| {
+                                stage(label, percent.map(|percent| 0.27 + percent * 0.05));
+                            };
+                            Some(provision::ensure_node(&core.paths, &mut scaled)?)
+                        } else {
+                            None
+                        };
+                        stage("Creating the Laravel project", Some(0.32));
+                        {
+                            let mut scaled = |label: &str, percent: Option<f32>| {
+                                stage(label, percent.map(|percent| 0.32 + percent * 0.58));
+                            };
+                            provision::create_laravel(
+                                &core.paths,
+                                &php,
+                                &composer,
+                                &target,
+                                &name,
+                                &provisional_url,
+                                template,
+                                test_framework,
+                                node.as_ref(),
+                                &mut scaled,
+                            )?;
+                        }
                     }
                     stage("Registering the site", Some(0.94));
                     let site = core.add_site_with_port(&target, port)?;
-                    provision::set_app_url(&target, &site.local_url(web_port))?;
+                    if kind == provision::ProjectKind::Laravel {
+                        provision::set_app_url(&target, &site.local_url(web_port))?;
+                    }
                     stage("Starting the local server", Some(0.97));
                     let (served, warning) = match core.serve_site_blocking(site.id) {
                         Ok(url) => (Some(url), None),
@@ -881,15 +913,91 @@ impl Conite {
         if site.port == 0 {
             return Err("That project has no local port yet.".to_owned());
         }
-        let php_framework = matches!(site.framework, Framework::Laravel | Framework::Php);
-        if !php_framework && site.framework != Framework::Static {
+        let php_site = matches!(site.framework, Framework::Laravel | Framework::Php);
+        let rust_site = site.framework == Framework::Rust;
+        if !php_site && !rust_site && site.framework != Framework::Static {
             return Err(format!(
-                "Serving {} projects isn't available yet. Conite can create and serve Laravel and static projects today.",
+                "Serving {} projects isn't available yet. Conite can create and serve Laravel, Rust and static projects today.",
                 site.framework.name()
             ));
         }
 
-        if php_framework {
+        if rust_site {
+            let rust = provision::ensure_rust(&self.paths, &mut |_, _| {})?;
+            let existing = {
+                let mut inner = lock(&self.inner);
+                if let Some(runtime) = inner.site_runtimes.get_mut(&id) {
+                    match runtime.child.try_wait() {
+                        Ok(Some(_)) => {
+                            inner.site_runtimes.remove(&id);
+                            None
+                        }
+                        _ => Some(runtime.php_port),
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some(port) =
+                existing.filter(|port| TcpStream::connect(("127.0.0.1", *port)).is_ok())
+            {
+                let _ = port;
+            } else {
+                if let Some(runtime) = lock(&self.inner).site_runtimes.remove(&id) {
+                    signal(runtime.pid, true);
+                }
+                let binary = provision::build_rust(&rust, &site.path, &mut |_, _| {})?;
+                let port = free_tcp_port(9100)?;
+                let log_path = self.paths.logs_dir.join(format!("site-{id}.log"));
+                let log = fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&log_path)
+                    .map_err(|error| format!("Couldn't open {}: {error}", log_path.display()))?;
+                let stderr = log
+                    .try_clone()
+                    .map_err(|error| format!("Couldn't open the site log: {error}"))?;
+                let mut command = Command::new(&binary);
+                command
+                    .current_dir(&site.path)
+                    .env("PORT", port.to_string())
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::from(log))
+                    .stderr(Stdio::from(stderr));
+                hide_console(&mut command);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::CommandExt as _;
+                    command.process_group(0);
+                }
+                let mut child = command
+                    .spawn()
+                    .map_err(|error| format!("Couldn't start the Rust server: {error}"))?;
+                let pid = child.id();
+                if let Err(error) = wait_for_port(port, &mut child) {
+                    let _ = child.kill();
+                    let tail = log_tail(&log_path, 24);
+                    return Err(if tail.is_empty() {
+                        error
+                    } else {
+                        format!("{error}\n{tail}")
+                    });
+                }
+                {
+                    let mut inner = lock(&self.inner);
+                    inner.site_runtimes.insert(
+                        id,
+                        SiteRuntime {
+                            child,
+                            pid,
+                            php_port: port,
+                        },
+                    );
+                }
+            }
+        }
+
+        if php_site {
             let php = provision::ensure_php(&self.paths, &mut |_, _| {})?;
             let existing = {
                 let mut inner = lock(&self.inner);

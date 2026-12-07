@@ -580,6 +580,7 @@ pub(crate) fn framework_brand(
         conite_core::Framework::Rails => Some((&brands::RAILS, "rails")),
         conite_core::Framework::Phoenix => Some((&brands::PHOENIX, "phoenix")),
         conite_core::Framework::Django => Some((&brands::DJANGO, "django")),
+        conite_core::Framework::Rust => Some((&brands::RUST, "rust")),
         _ => None,
     }
 }
@@ -592,6 +593,7 @@ pub(crate) fn runtime_brand(kind: conite_core::RuntimeKind) -> (&'static Icon, &
         RuntimeKind::Ruby => (&brands::RUBY, "ruby"),
         RuntimeKind::Elixir => (&brands::ELIXIR, "elixir"),
         RuntimeKind::Python => (&brands::PYTHON, "python"),
+        RuntimeKind::Rust => (&brands::RUST, "rust"),
     }
 }
 
