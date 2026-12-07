@@ -580,7 +580,7 @@ fn handoff_windows_portable(
 ) -> Result<InstallOutcome, String> {
     let current = std::env::current_exe()
         .map_err(|error| format!("Couldn't find the running executable: {error}"))?;
-    let target = fs::canonicalize(&current).unwrap_or(current);
+    let target = crate::paths::simplify_path(fs::canonicalize(&current).unwrap_or(current));
     let staged = std::env::temp_dir().join(format!(
         "conite-{}-{}.new.exe",
         info.version,

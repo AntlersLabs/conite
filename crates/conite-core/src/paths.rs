@@ -17,6 +17,22 @@ pub struct Paths {
     pub config_file: PathBuf,
 }
 
+/// Windows canonicalization returns `\\?\D:\...` verbatim paths. PHP, nginx and several
+/// other tools cannot open those, so store and launch the ordinary drive path instead.
+pub fn simplify_path(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
 /// Expand a leading `~` or `~/` in a path typed into a form.
 pub fn expand_home(path: &str) -> PathBuf {
     let path = path.trim();
@@ -104,5 +120,22 @@ impl Paths {
     /// A path as a config file (nginx, apache) wants it: forward slashes.
     pub fn unix_style(path: &Path) -> String {
         path.to_string_lossy().replace('\\', "/")
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_the_windows_verbatim_prefix() {
+        assert_eq!(
+            simplify_path(PathBuf::from(r"\\?\D:\Codes\grandline")),
+            PathBuf::from(r"D:\Codes\grandline")
+        );
+        assert_eq!(
+            simplify_path(PathBuf::from(r"\\?\UNC\server\share\app")),
+            PathBuf::from(r"\\server\share\app")
+        );
     }
 }

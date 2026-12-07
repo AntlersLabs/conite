@@ -197,7 +197,15 @@ impl Conite {
     pub fn open_at(paths: Paths) -> (Conite, Receiver<CoreEvent>) {
         let _ = paths.ensure();
         let mut config = Config::load(&paths);
-        if assign_site_ports(&mut config.sites) {
+        let mut changed = assign_site_ports(&mut config.sites);
+        for site in &mut config.sites {
+            let simplified = crate::paths::simplify_path(site.path.clone());
+            if simplified != site.path {
+                site.path = simplified;
+                changed = true;
+            }
+        }
+        if changed {
             let _ = config.save(&paths);
         }
         let (tx, rx) = mpsc::channel();
@@ -794,8 +802,9 @@ impl Conite {
     }
 
     fn register_site(&self, path: &Path, requested_port: Option<u16>) -> Result<Site, String> {
-        let path =
-            std::fs::canonicalize(path).map_err(|e| format!("That folder can't be opened: {e}"))?;
+        let path = crate::paths::simplify_path(
+            std::fs::canonicalize(path).map_err(|e| format!("That folder can't be opened: {e}"))?,
+        );
         if !path.is_dir() {
             return Err("Choose a project folder, not a file.".to_owned());
         }
