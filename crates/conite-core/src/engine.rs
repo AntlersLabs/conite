@@ -670,7 +670,8 @@ impl Conite {
             let inner = lock(&self.inner);
             next_site_port(&inner.config.sites)
         };
-        let url = format!("http://localhost:{port}");
+        let template = request.template;
+        let test_framework = request.test_framework;
         let core = self.clone();
         let inner = Arc::clone(&self.inner);
         let tx = self.tx.clone();
@@ -704,6 +705,18 @@ impl Conite {
                     };
                     stage("Preparing nginx", Some(0.25));
                     core.ensure_service_installed(ServiceKind::Nginx, &mut stage)?;
+                    core.ensure_nginx_running()?;
+                    let web_port = core.service_settings(ServiceKind::Nginx).port;
+                    let provisional_url = format!("http://localhost:{port}");
+                    let node = if template.needs_node() {
+                        stage("Preparing Node.js", Some(0.27));
+                        let mut scaled = |label: &str, percent: Option<f32>| {
+                            stage(label, percent.map(|percent| 0.27 + percent * 0.05));
+                        };
+                        Some(provision::ensure_node(&core.paths, &mut scaled)?)
+                    } else {
+                        None
+                    };
                     stage("Creating the Laravel project", Some(0.32));
                     {
                         let mut scaled = |label: &str, percent: Option<f32>| {
@@ -715,12 +728,16 @@ impl Conite {
                             &composer,
                             &target,
                             &name,
-                            &url,
+                            &provisional_url,
+                            template,
+                            test_framework,
+                            node.as_ref(),
                             &mut scaled,
                         )?;
                     }
                     stage("Registering the site", Some(0.94));
                     let site = core.add_site_with_port(&target, port)?;
+                    provision::set_app_url(&target, &site.local_url(web_port))?;
                     stage("Starting the local server", Some(0.97));
                     let (served, warning) = match core.serve_site_blocking(site.id) {
                         Ok(url) => (Some(url), None),
@@ -771,10 +788,15 @@ impl Conite {
             name = format!("{base} {n}");
             n += 1;
         }
-        let mut domain = format!("{}.test", Paths::slug(&name));
+        let mut domain = format!("{}.localhost", Paths::slug(&name));
         let mut suffix = 2;
-        while inner.config.sites.iter().any(|s| s.domain == domain) {
-            domain = format!("{}.test", Paths::slug(&format!("{name}-{suffix}")));
+        while inner
+            .config
+            .sites
+            .iter()
+            .any(|s| s.local_domain() == domain)
+        {
+            domain = format!("{}.localhost", Paths::slug(&format!("{name}-{suffix}")));
             suffix += 1;
         }
         let detection = detect(&path);
@@ -795,6 +817,39 @@ impl Conite {
         if self.is_running(ServiceKind::Nginx) {
             let _ = self.reload_nginx();
         }
+    }
+
+    /// Register every site Herd knows about without touching the project folders. Herd's
+    /// .test domains remain available through the .test alias when its DNS layer is still
+    /// running; Conite serves the same projects at .localhost.
+    pub fn import_herd_sites(&self) -> Result<Vec<Site>, String> {
+        let paths = crate::herd::project_paths();
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let existing: BTreeSet<PathBuf> = {
+            let inner = lock(&self.inner);
+            inner
+                .config
+                .sites
+                .iter()
+                .map(|site| site.path.clone())
+                .collect()
+        };
+        let mut imported = Vec::new();
+        for path in paths {
+            if existing.contains(&path) {
+                continue;
+            }
+            if let Ok(site) = self.add_site(&path) {
+                imported.push(site);
+            }
+        }
+        Ok(imported)
+    }
+
+    pub fn site_url(&self, site: &Site) -> String {
+        site.local_url(self.service_settings(ServiceKind::Nginx).port)
     }
 
     /// Start a site's PHP server and nginx vhost in the background, then hand the URL back to
@@ -944,8 +999,12 @@ impl Conite {
 
         self.write_site_configs()?;
         self.ensure_nginx_running()?;
+        if site.framework == Framework::Laravel {
+            let public_url = self.site_url(&site);
+            let _ = provision::update_local_app_url(&site.path, &public_url);
+        }
         self.notify(CoreEvent::Sites);
-        Ok(site.url())
+        Ok(self.site_url(&site))
     }
 
     pub fn stop_site(&self, id: u64) {
@@ -1006,7 +1065,12 @@ impl Conite {
             if site.port == 0 {
                 continue;
             }
-            let config = nginx_site_config(site, php_port, &self.paths.logs_dir);
+            let config = nginx_site_config(
+                site,
+                php_port,
+                &self.paths.logs_dir,
+                self.service_settings(ServiceKind::Nginx).port,
+            );
             fs::write(sites_dir.join(format!("site-{}.conf", site.id)), config)
                 .map_err(|error| format!("Couldn't write the nginx site: {error}"))?;
         }
@@ -1646,21 +1710,44 @@ fn site_root(site: &Site) -> PathBuf {
     }
 }
 
-fn nginx_site_config(site: &Site, php_port: Option<u16>, logs_dir: &Path) -> String {
+fn nginx_site_config(site: &Site, php_port: Option<u16>, logs_dir: &Path, web_port: u16) -> String {
+    let mut config = nginx_server_block(site, php_port, logs_dir, site.port, None, "_");
+    config.push('\n');
+    config.push_str(&nginx_server_block(
+        site,
+        php_port,
+        logs_dir,
+        web_port,
+        Some(web_port),
+        &format!("{} {}", site.local_domain(), site.test_domain()),
+    ));
+    config
+}
+
+fn nginx_server_block(
+    site: &Site,
+    php_port: Option<u16>,
+    logs_dir: &Path,
+    ipv4_port: u16,
+    ipv6_port: Option<u16>,
+    server_name: &str,
+) -> String {
     let root = Paths::unix_style(&site_root(site));
     let access = Paths::unix_style(&logs_dir.join(format!("site-{}.access.log", site.id)));
     let error = Paths::unix_style(&logs_dir.join(format!("site-{}.error.log", site.id)));
-    if let Some(php_port) = php_port {
-        format!(
-            r#"server {{
-    listen 127.0.0.1:{port};
-    server_name _;
-    root "{root}";
+    let mut listens = format!("    listen 127.0.0.1:{ipv4_port};\n");
+    if let Some(ipv6_port) = ipv6_port {
+        listens.push_str(&format!("    listen [::1]:{ipv6_port};\n"));
+    }
+    let template = if php_port.is_some() {
+        r#"server {
+__LISTENS__    server_name __SERVER_NAME__;
+    root "__ROOT__";
     index index.php index.html;
     client_max_body_size 128m;
 
-    location / {{
-        proxy_pass http://127.0.0.1:{php_port};
+    location / {
+        proxy_pass http://127.0.0.1:__PHP_PORT__;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -1670,40 +1757,34 @@ fn nginx_site_config(site: &Site, php_port: Option<u16>, logs_dir: &Path) -> Str
         proxy_set_header X-Forwarded-Port $server_port;
         proxy_read_timeout 300s;
         proxy_buffering off;
-    }}
+    }
 
-    access_log "{access}";
-    error_log "{error}" warn;
-}}
-"#,
-            port = site.port,
-            root = root,
-            php_port = php_port,
-            access = access,
-            error = error,
-        )
+    access_log "__ACCESS__";
+    error_log "__ERROR__" warn;
+}
+"#
     } else {
-        format!(
-            r#"server {{
-    listen 127.0.0.1:{port};
-    server_name _;
-    root "{root}";
+        r#"server {
+__LISTENS__    server_name __SERVER_NAME__;
+    root "__ROOT__";
     index index.html index.htm;
 
-    location / {{
+    location / {
         try_files $uri $uri/ =404;
-    }}
-
-    access_log "{access}";
-    error_log "{error}" warn;
-}}
-"#,
-            port = site.port,
-            root = root,
-            access = access,
-            error = error,
-        )
     }
+
+    access_log "__ACCESS__";
+    error_log "__ERROR__" warn;
+}
+"#
+    };
+    template
+        .replace("__LISTENS__", &listens)
+        .replace("__SERVER_NAME__", server_name)
+        .replace("__ROOT__", &root)
+        .replace("__PHP_PORT__", &php_port.unwrap_or(0).to_string())
+        .replace("__ACCESS__", &access)
+        .replace("__ERROR__", &error)
 }
 
 fn wait_for_port(port: u16, child: &mut Child) -> Result<(), String> {

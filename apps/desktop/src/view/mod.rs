@@ -489,6 +489,12 @@ fn header_actions(s: &ConiteApp, k: &Kit) -> Vec<El> {
         Page::Sites => vec![
             quiet_button(
                 k,
+                "Import Herd",
+                Some(&ic::DOWNLOAD),
+                |s: &mut ConiteApp, tx| s.import_herd(tx),
+            ),
+            quiet_button(
+                k,
                 "Add site",
                 Some(&ic::FOLDER_ADD_LEFT),
                 |s: &mut ConiteApp, _tx| s.open_add_site(),

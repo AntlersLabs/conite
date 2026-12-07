@@ -81,7 +81,7 @@ fn starts_and_stops_a_site_behind_nginx() {
     assert_eq!(site.url(), "http://localhost:8123");
 
     let url = conite.serve_site_blocking(site.id).expect("serve site");
-    assert_eq!(url, "http://localhost:8123");
+    assert_eq!(url, "http://my-app.localhost:8099");
     assert!(conite.site_running(site.id));
 
     let vhost = conite
@@ -91,6 +91,10 @@ fn starts_and_stops_a_site_behind_nginx() {
         .join(format!("site-{}.conf", site.id));
     let text = fs::read_to_string(&vhost).expect("nginx vhost");
     assert!(text.contains("listen 127.0.0.1:8123"), "{text}");
+    assert!(
+        text.contains("server_name my-app.localhost my-app.test;"),
+        "the .localhost and .test aliases are both present: {text}"
+    );
     let php_port = text
         .lines()
         .find_map(|line| {

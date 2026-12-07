@@ -39,10 +39,14 @@ This is the **foundation milestone**. What works today:
 - A live **Resources** page: per-service RAM, CPU and process count, three-minute memory
   sparklines, and system-wide memory pressure. Sampling includes each service's whole
   process tree and runs every two seconds only while something is running.
-- **Create a Laravel project** from the Sites page. Conite downloads managed PHP and
-  Composer, makes sure nginx is installed, creates the app, configures SQLite, runs the
-  first migrations, registers the site and serves it at `http://localhost:<port>`.
-  No terminal, project generator or separate installer is needed on Windows.
+- **Create a Laravel project** from the Sites page with React, Vue, Svelte, Livewire or a
+  blank starter kit. Conite downloads managed PHP, Composer, nginx and — for starter kits —
+  Node.js, runs the official Laravel installer and npm build, configures SQLite, runs the
+  first migrations, registers the site and serves it at `http://<name>.localhost`.
+  No terminal or separate installer is needed on Windows.
+- **Herd migration**: **Import Herd** scans Herd's parked paths and linked-site symlinks and
+  registers the projects without moving them. Each site is served at `.localhost` and also
+  has a `.test` vhost alias for machines that still have a .test DNS layer.
 - Generated, self-contained Nginx and Apache configurations.
 - Project detection for Laravel, Rails, Phoenix and Django, with framework versions read
   from the manifests the project already has.
@@ -52,8 +56,8 @@ This is the **foundation milestone**. What works today:
   the AppImage or Linux binary atomically, or hands off to the Windows installer, then
   restarts Conite. No browser and no manual download.
 
-Next up: MySQL/Postgres database provisioning for new sites, more project templates, and
-PHP-FPM instead of the built-in PHP development server behind nginx.
+Next up: MySQL/Postgres database provisioning for new sites, Rails/Phoenix/Django project
+creation, and PHP-FPM instead of the built-in PHP development server behind nginx.
 
 ## Run it
 
@@ -181,12 +185,14 @@ Everything else is automatic:
    windows.php.net on Windows, or a static CLI build from static-php.dev on Linux and macOS.
 2. Composer is downloaded into Conite's folder.
 3. nginx is installed through the same managed download/package-manager path as the
-   Services page, then started on a loopback port.
-4. `composer create-project laravel/laravel` creates the application.
-5. `.env` gets an `APP_URL`, a SQLite database and the project name; the application key is
+   Services page, then started.
+4. React, Vue, Svelte and Livewire kits also get Node.js; blank Laravel skips Node.
+5. The official `laravel/installer` creates the project with the chosen starter kit,
+   testing framework (`--pest` or `--phpunit`) and SQLite. Starter kits run npm install and
+   npm run build automatically.
+6. `.env` gets an `APP_URL`, a SQLite database and the project name; the application key is
    generated and the first migrations run.
-6. The site is registered with a stable port and started. Conite opens
-   `http://localhost:8100` (or the next free port) in the browser.
+7. The site is registered and started. Conite opens its `.localhost` address in the browser.
 
 The responsibility split is deliberately boring: PHP and Composer live under Conite's data
 folder, nginx stays a supervised service, and the project is an ordinary folder you can open
@@ -200,6 +206,24 @@ model.
 Sites added with **Add site** can use the same Start/Open path once they are registered.
 Project creation currently targets Laravel; Rails, Phoenix and Django are still detected but
 not provisioned or served automatically.
+
+### Domains and Herd migration
+
+Conite serves each project on `<name>.localhost`, which modern browsers resolve to loopback
+without editing hosts. The nginx site also has a `<name>.test` alias; it works when the
+machine already has a .test DNS/hosts layer (for example while Herd is still installed).
+Conite deliberately does not modify the Windows hosts file or install a privileged DNS
+service, so `.test` is not automatic on a clean machine.
+
+The nginx listener follows the nginx service port. When that port is 80 the URL has no
+port; when it falls back to 8080 (busy or privileged port), the URL includes `:8080`.
+
+**Import Herd** reads Herd's Valet-style `config.json`, parked directories and linked-site
+symlinks, then registers every PHP project it finds. Project folders are not moved and
+nothing is duplicated. Conite updates a local `.test`/`localhost` `APP_URL` in `.env` to
+the new `.localhost` URL when the site starts; a real production domain is left alone.
+Database contents, Herd's PHP version pins and Herd services are not migrated automatically.
+
 
 
 

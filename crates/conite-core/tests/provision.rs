@@ -64,6 +64,9 @@ fn creates_a_laravel_project_with_managed_php() {
         &target,
         "Hello Laravel",
         "http://localhost:8124",
+        provision::ProjectTemplate::Blank,
+        provision::TestFramework::Pest,
+        None,
         &mut report,
     )
     .expect("create Laravel");
@@ -103,8 +106,14 @@ fn creates_a_laravel_project_with_managed_php() {
     let site = conite
         .add_site_with_port(&target, 8124)
         .expect("register site");
+    provision::set_app_url(&target, &site.local_url(8098)).expect("set the final URL");
     let url = conite.serve_site_blocking(site.id).expect("serve the site");
-    assert_eq!(url, "http://localhost:8124");
+    assert_eq!(url, "http://hello-laravel.localhost:8098");
+    let env = fs::read_to_string(target.join(".env")).expect("read final .env");
+    assert!(
+        env.contains("APP_URL=http://hello-laravel.localhost:8098"),
+        "the final .localhost URL is written: {env}"
+    );
     let vhost = conite
         .paths()
         .service_data(ServiceKind::Nginx)

@@ -222,10 +222,36 @@ impl Site {
         }
     }
 
-    /// The URL Conite's local server exposes. A port is always assigned before a site is
-    /// served; existing configs are migrated at startup.
+    /// The per-site fallback URL, useful when a browser does not resolve *.localhost.
     pub fn url(&self) -> String {
         format!("http://localhost:{}", self.port)
+    }
+
+    /// The no-hosts-entry domain. Existing .test domains migrate to the same name under
+    /// .localhost; modern browsers resolve wildcard localhost to loopback themselves.
+    fn domain_base(&self) -> String {
+        self.domain
+            .trim_end_matches(".test")
+            .trim_end_matches(".localhost")
+            .to_owned()
+    }
+
+    pub fn local_domain(&self) -> String {
+        format!("{}.localhost", self.domain_base())
+    }
+
+    /// The Herd-style alias. It only resolves when the machine already has a .test DNS/hosts
+    /// layer, so Conite advertises .localhost and keeps .test as an alias for migrations.
+    pub fn test_domain(&self) -> String {
+        format!("{}.test", self.domain_base())
+    }
+
+    pub fn local_url(&self, port: u16) -> String {
+        if port == 80 {
+            format!("http://{}", self.local_domain())
+        } else {
+            format!("http://{}:{}", self.local_domain(), port)
+        }
     }
 
     pub fn label(&self) -> String {

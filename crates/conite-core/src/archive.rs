@@ -58,7 +58,19 @@ pub(crate) fn extract_tar_gz(archive: &Path, destination: &Path) -> Result<(), S
     let file = fs::File::open(archive)
         .map_err(|error| format!("Couldn't open the downloaded archive: {error}"))?;
     let decoder = flate2::read::GzDecoder::new(file);
-    let mut tar = tar::Archive::new(decoder);
+    extract_tar(tar::Archive::new(decoder), destination)
+}
+
+/// Extract a tar.xz, used by the official Node.js Linux archives.
+#[cfg(unix)]
+pub(crate) fn extract_tar_xz(archive: &Path, destination: &Path) -> Result<(), String> {
+    let file = fs::File::open(archive)
+        .map_err(|error| format!("Couldn't open the downloaded archive: {error}"))?;
+    let decoder = xz2::read::XzDecoder::new(file);
+    extract_tar(tar::Archive::new(decoder), destination)
+}
+
+fn extract_tar<R: io::Read>(mut tar: tar::Archive<R>, destination: &Path) -> Result<(), String> {
     fs::create_dir_all(destination)
         .map_err(|error| format!("Couldn't create {}: {error}", destination.display()))?;
     for entry in tar

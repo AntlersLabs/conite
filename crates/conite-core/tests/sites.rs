@@ -97,7 +97,7 @@ fn adds_lists_and_removes_sites() {
 
     let site = conite.add_site(&laravel).expect("add laravel site");
     assert_eq!(site.name, "acme-api");
-    assert_eq!(site.domain, "acme-api.test");
+    assert_eq!(site.domain, "acme-api.localhost");
     assert_eq!(site.framework, Framework::Laravel);
     assert_eq!(conite.sites().len(), 1);
 

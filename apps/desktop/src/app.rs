@@ -6,8 +6,8 @@ use std::sync::mpsc::Receiver;
 
 use conite_core::{
     Appearance, Conite, CoreEvent, LogLine, ProjectEvent, ProjectOutcome, ProjectRequest,
-    ResourceSnapshot, RuntimeInfo, ServiceKind, ServiceSettings, ServiceSnapshot, ServiceStatus,
-    Settings, Site, UpdateInfo, update::InstallOutcome,
+    ProjectTemplate, ResourceSnapshot, RuntimeInfo, ServiceKind, ServiceSettings, ServiceSnapshot,
+    ServiceStatus, Settings, Site, TestFramework, UpdateInfo, update::InstallOutcome,
 };
 use rune::{Image, TextEdit, Tx};
 
@@ -75,6 +75,8 @@ pub struct AddSiteForm {
 pub struct NewProjectForm {
     pub name: TextEdit,
     pub parent: TextEdit,
+    pub template: ProjectTemplate,
+    pub test_framework: TestFramework,
     pub error: Option<String>,
 }
 
@@ -238,6 +240,8 @@ impl ConiteApp {
         self.modal = Some(Modal::NewProject(Box::new(NewProjectForm {
             name: TextEdit::default(),
             parent,
+            template: ProjectTemplate::React,
+            test_framework: TestFramework::Pest,
             error: None,
         })));
     }
@@ -303,9 +307,13 @@ impl ConiteApp {
             form.error = Some("Choose where the project should be created.".to_owned());
             return;
         }
+        let template = form.template;
+        let test_framework = form.test_framework;
         match self.core.create_project(ProjectRequest {
             name: name.clone(),
             parent,
+            template,
+            test_framework,
         }) {
             Ok(()) => {
                 self.modal = Some(Modal::Project(Box::new(ProjectCreation {
@@ -334,6 +342,29 @@ impl ConiteApp {
                 form.error = None;
             }
         });
+    }
+
+    pub fn import_herd(&mut self, tx: &mut Tx) {
+        match self.core.import_herd_sites() {
+            Ok(sites) if sites.is_empty() => self.toast(
+                "No Herd sites found. Herd's config may be in a different folder.",
+                true,
+                tx.clock(),
+            ),
+            Ok(sites) => {
+                self.refresh_sites();
+                self.toast(
+                    format!(
+                        "Imported {} Herd site{}. Press Start to serve one at its .localhost address.",
+                        sites.len(),
+                        if sites.len() == 1 { "" } else { "s" }
+                    ),
+                    false,
+                    tx.clock(),
+                );
+            }
+            Err(error) => self.toast(error, true, tx.clock()),
+        }
     }
 
     pub fn open_site(&mut self, id: u64, tx: &mut Tx) {

@@ -1179,7 +1179,7 @@ fn site_card(s: &ConiteApp, p: &Pal, k: &Kit, site: &Site) -> El {
         None => (&ic::FOLDER, p.icon_muted),
     };
     let path = site.path.clone();
-    let url = site.url();
+    let url = s.core.site_url(site);
     let id = site.id;
     let running = s.core.site_running(id);
     let can_serve = matches!(

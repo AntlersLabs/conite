@@ -1,6 +1,8 @@
 //! Dialogs: add a site, tune a service, install help, theme gallery and removal.
 
-use conite_core::{InstallMethod, InstallState, ServiceKind, ServiceStatus};
+use conite_core::{
+    InstallMethod, InstallState, ProjectTemplate, ServiceKind, ServiceStatus, TestFramework,
+};
 use conite_ui::brands;
 use conite_ui::components::{badge, tile};
 use conite_ui::palette::{Pal, pal};
@@ -116,9 +118,60 @@ fn new_project(p: &Pal, k: &Kit, form: &crate::app::NewProjectForm, layers: &mut
         })
         .build(k);
 
+    let mut templates = row().w_full().gap(5.0);
+    for template in ProjectTemplate::ALL {
+        let selected = form.template == template;
+        templates = templates.child(
+            Button::new(template.label())
+                .variant(if selected {
+                    ButtonVariant::Submit
+                } else {
+                    ButtonVariant::Outline
+                })
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut ConiteApp| {
+                    if let Some(Modal::NewProject(form)) = &mut s.modal {
+                        form.template = template;
+                        form.error = None;
+                    }
+                })
+                .build(k),
+        );
+    }
+    let mut tests = row().w_full().gap(5.0);
+    for test in [TestFramework::Pest, TestFramework::PhpUnit] {
+        let selected = form.test_framework == test;
+        tests = tests.child(
+            Button::new(test.label())
+                .variant(if selected {
+                    ButtonVariant::Submit
+                } else {
+                    ButtonVariant::Outline
+                })
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut ConiteApp| {
+                    if let Some(Modal::NewProject(form)) = &mut s.modal {
+                        form.test_framework = test;
+                        form.error = None;
+                    }
+                })
+                .build(k),
+        );
+    }
+
     let mut body = col().w_full().padding(16.0).gap(14.0);
     body = body
-        .child(row().gap(6.0).child(badge(k, "Laravel")).child(badge(k, "PHP 8.4")).child(badge(k, "SQLite")))
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(badge(k, "Laravel"))
+                .child(badge(k, "PHP 8.4"))
+                .child(badge(k, "SQLite")),
+        )
+        .child(field(p, "Starter kit", templates))
+        .child(text(form.template.detail().to_owned()).font(UI_SMALL).color(p.muted))
+        .child(field(p, "Testing", tests))
         .child(field(p, "Project name", name))
         .child(field(
             p,
@@ -148,7 +201,7 @@ fn new_project(p: &Pal, k: &Kit, form: &crate::app::NewProjectForm, layers: &mut
                 )
                 .child(
                     text(
-                        "PHP, Composer and nginx are downloaded automatically if they are missing. Conite then creates the Laravel app, configures SQLite, runs the first migrations and starts the site. No terminal or separate installer is needed."
+                        "PHP, Composer, nginx and — for starter kits — Node.js are downloaded automatically if they are missing. Conite creates the app, runs npm install/build when needed, configures SQLite, runs the first migrations and starts the site. No terminal or separate installer is needed."
                             .to_owned(),
                     )
                     .font(UI_SMALL)
@@ -169,7 +222,7 @@ fn new_project(p: &Pal, k: &Kit, form: &crate::app::NewProjectForm, layers: &mut
     ));
 
     base_dialog("new-project", "Create a Laravel project")
-        .description("Name it, choose where it lives, and Conite does the rest.")
+        .description("Pick a starter kit, name it, and Conite does the rest.")
         .width(560.0)
         .child(body)
         .build(k, layers);
