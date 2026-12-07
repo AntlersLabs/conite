@@ -1,0 +1,339 @@
+//! Finding executables: an explicit path, Conite's managed folder, then the system PATH.
+
+use std::path::{Path, PathBuf};
+
+use crate::config::ServiceSettings;
+use crate::paths::Paths;
+use crate::service::ServiceKind;
+
+pub fn find_on_path(name: &str) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            if let Some(found) = candidate(&dir, name) {
+                return Some(found);
+            }
+        }
+    }
+    // A desktop-launched app often misses the sbin/Homebrew entries a login shell adds.
+    for dir in common_bin_dirs() {
+        if let Some(found) = candidate(Path::new(dir), name) {
+            return Some(found);
+        }
+    }
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let links = PathBuf::from(local)
+            .join("Microsoft")
+            .join("WinGet")
+            .join("Links");
+        if let Some(found) = candidate(&links, name) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn common_bin_dirs() -> &'static [&'static str] {
+    #[cfg(target_os = "linux")]
+    {
+        &[
+            "/usr/local/bin",
+            "/usr/local/sbin",
+            "/usr/bin",
+            "/usr/sbin",
+            "/sbin",
+            "/bin",
+        ]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        &[
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/local/sbin",
+            "/usr/bin",
+            "/usr/sbin",
+            "/sbin",
+            "/bin",
+        ]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        &[]
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        &[]
+    }
+}
+
+pub fn find_near(binary: &Path, name: &str) -> Option<PathBuf> {
+    binary
+        .parent()
+        .and_then(|dir| candidate(dir, name))
+        .or_else(|| find_on_path(name))
+}
+
+fn candidate(dir: &Path, name: &str) -> Option<PathBuf> {
+    let direct = dir.join(name);
+    if is_executable(&direct) {
+        return Some(direct);
+    }
+    #[cfg(windows)]
+    {
+        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_owned());
+        for ext in pathext.split(';').filter(|e| !e.is_empty()) {
+            let p = dir.join(format!("{name}{}", ext.to_lowercase()));
+            if p.is_file() {
+                return Some(p);
+            }
+            let p = dir.join(format!("{name}{ext}"));
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        path.is_file()
+            && path
+                .metadata()
+                .map(|m| m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+/// The resolver order Conite documents: a path the user set, a managed binary under
+/// ~/.conite/bin, then whatever the system has on PATH.
+pub fn resolve_service_binary(paths: &Paths, settings: &ServiceSettings) -> Option<PathBuf> {
+    if let Some(custom) = settings
+        .binary
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        let path = PathBuf::from(custom);
+        if path.is_file() {
+            return Some(path);
+        }
+        if !custom.contains(std::path::MAIN_SEPARATOR)
+            && let Some(found) = find_on_path(custom)
+        {
+            return Some(found);
+        }
+    }
+    if let Some(found) = find_managed(paths, settings.kind.binaries()) {
+        return Some(found);
+    }
+    if let Some(found) = settings
+        .kind
+        .binaries()
+        .iter()
+        .find_map(|name| find_on_path(name))
+    {
+        return Some(found);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(found) = find_homebrew_binary(settings.kind.binaries()) {
+        return Some(found);
+    }
+    #[cfg(windows)]
+    if let Some(found) = find_windows_install(settings.kind, settings.kind.binaries()) {
+        return Some(found);
+    }
+    if settings.kind == ServiceKind::Postgres {
+        return find_postgres_binary();
+    }
+    None
+}
+
+/// Winget installers often put a binary under Program Files without adding it to PATH.
+#[cfg(windows)]
+fn find_windows_install(kind: ServiceKind, names: &[&str]) -> Option<PathBuf> {
+    let needles: &[&str] = match kind {
+        ServiceKind::Mysql => &["mariadb", "mysql"],
+        ServiceKind::Postgres => &["postgres"],
+        ServiceKind::Redis => &["redis"],
+        ServiceKind::Nginx => &["nginx"],
+        ServiceKind::Apache => &["apache"],
+    };
+    for env in ["ProgramFiles", "ProgramFiles(x86)"] {
+        let Some(root) = std::env::var_os(env) else {
+            continue;
+        };
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let lower = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if !dir.is_dir() || !needles.iter().any(|needle| lower.contains(needle)) {
+                continue;
+            }
+            for name in names {
+                if let Some(found) = walk(&dir, name, 0, 4) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Homebrew often installs up-to-date formulae keg-only (MySQL, PostgreSQL), so the binary is
+/// in /opt/homebrew/opt/<formula>/bin rather than a linked bin directory.
+#[cfg(target_os = "macos")]
+fn find_homebrew_binary(names: &[&str]) -> Option<PathBuf> {
+    for root in ["/opt/homebrew/opt", "/usr/local/opt"] {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            for name in names {
+                if let Some(found) = candidate(&dir.join("bin"), name) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Distro packages put PostgreSQL in a versioned directory instead of on PATH:
+/// /usr/lib/postgresql/17/bin/postgres, /usr/pgsql-17/bin/postgres, or Homebrew's opt prefix.
+pub fn find_postgres_binary() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(found) = scan_versioned(Path::new("/usr/lib/postgresql")) {
+            return Some(found);
+        }
+        if let Ok(entries) = std::fs::read_dir("/usr") {
+            let mut dirs: Vec<PathBuf> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("pgsql-"))
+                })
+                .collect();
+            dirs.sort_by_key(|path| std::cmp::Reverse(version_key(path)));
+            for dir in dirs {
+                if let Some(found) = candidate(&dir.join("bin"), "postgres") {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for root in ["/opt/homebrew/opt", "/usr/local/opt"] {
+            if let Some(found) = scan_versioned(Path::new(root)) {
+                return Some(found);
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(program_files) = std::env::var_os("ProgramFiles") {
+            if let Some(found) = scan_versioned(&PathBuf::from(program_files).join("PostgreSQL")) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn scan_versioned(root: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    dirs.sort_by_key(|path| std::cmp::Reverse(version_key(path)));
+    for dir in dirs {
+        if let Some(found) = candidate(&dir.join("bin"), "postgres") {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn version_key(path: &Path) -> Vec<u32> {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .map(|name| {
+            name.split(|c: char| !c.is_ascii_digit())
+                .filter(|part| !part.is_empty())
+                .filter_map(|part| part.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Managed binaries are laid out like the upstream archive: bin/mysql/bin/mysqld,
+/// bin/postgres/bin/postgres, bin/redis/redis-server, and so on. Search a few levels deep so a
+/// versioned folder still resolves.
+pub fn find_managed(paths: &Paths, names: &[&str]) -> Option<PathBuf> {
+    for name in names {
+        if let Some(flat) = candidate(&paths.bin_dir, name) {
+            return Some(flat);
+        }
+        if let Some(found) = walk(&paths.bin_dir, name, 0, 5) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Whether a file is the named executable, allowing the platform's suffixes (nginx.exe).
+fn is_named(path: &Path, name: &str) -> bool {
+    let Some(file) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        let stem = path.file_stem().and_then(|n| n.to_str()).unwrap_or(file);
+        stem.eq_ignore_ascii_case(name)
+    }
+    #[cfg(not(windows))]
+    {
+        file == name
+    }
+}
+
+fn walk(dir: &Path, name: &str, depth: usize, max: usize) -> Option<PathBuf> {
+    if depth > max {
+        return None;
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = walk(&path, name, depth + 1, max) {
+                return Some(found);
+            }
+        } else if is_named(&path, name) && is_executable(&path) {
+            return Some(path);
+        }
+    }
+    None
+}

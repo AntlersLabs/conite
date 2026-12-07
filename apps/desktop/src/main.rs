@@ -1,0 +1,66 @@
+#![forbid(unsafe_code)]
+// Release builds are GUI apps on Windows; debug builds keep a console for Rune's tooling output.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod view;
+
+use app::{ConiteApp, Page};
+use conite_core::ServiceKind;
+use rune::{App, AppSpec};
+
+/// Inter carries the UI; CommitMono carries paths, ports and logs. Both ship beside the binary.
+static FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/InterVariable.ttf"),
+    include_bytes!("../assets/fonts/CommitMono-400-Regular.otf"),
+    include_bytes!("../assets/fonts/CommitMono-700-Regular.otf"),
+];
+
+/// Named states for headless snapshots and screenshot review.
+type Scene = (&'static str, fn(&mut ConiteApp));
+
+static SCENES: &[Scene] = &[
+    ("overview", |s| s.runtimes = conite_core::probe_runtimes()),
+    ("services", |s| s.page = Page::Services),
+    ("sites", |s| s.page = Page::Sites),
+    ("runtimes", |s| {
+        s.page = Page::Runtimes;
+        s.runtimes = conite_core::probe_runtimes();
+    }),
+    ("logs", |s| s.page = Page::Logs),
+    ("settings", |s| s.page = Page::Settings),
+    ("add-site", |s| {
+        s.page = Page::Sites;
+        s.open_add_site();
+    }),
+    ("theme", |s| {
+        s.page = Page::Settings;
+        s.open_theme();
+    }),
+    ("service", |s| {
+        s.page = Page::Services;
+        s.open_service(ServiceKind::Mysql);
+    }),
+    ("install", |s| {
+        s.page = Page::Services;
+        s.open_install(ServiceKind::Mysql);
+    }),
+];
+
+fn main() {
+    rune::set_app_id("dev.conite.Conite");
+    let spec = AppSpec::<ConiteApp> {
+        title: "Conite",
+        size: (1280.0, 820.0),
+        min_size: Some((1000.0, 660.0)),
+        init: ConiteApp::new,
+        view: view::view,
+        scenes: SCENES,
+        fonts: FONTS,
+        families: ("Inter", "CommitMono"),
+        setup: Some(view::setup),
+        poll: Some(view::poll),
+        on_key: None,
+    };
+    App::new(spec).on_close(view::on_close).run();
+}

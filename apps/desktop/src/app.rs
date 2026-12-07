@@ -1,0 +1,576 @@
+//! Conite's app state: the engine plus everything the dashboard needs on screen.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+
+use conite_core::{
+    Appearance, Conite, CoreEvent, LogLine, RuntimeInfo, ServiceKind, ServiceSettings,
+    ServiceSnapshot, Settings, Site, UpdateInfo,
+};
+use rune::{Image, TextEdit, Tx};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Overview,
+    Services,
+    Sites,
+    Runtimes,
+    Logs,
+    Settings,
+}
+
+impl Page {
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::Overview => "Overview",
+            Page::Services => "Services",
+            Page::Sites => "Sites",
+            Page::Runtimes => "Runtimes",
+            Page::Logs => "Logs",
+            Page::Settings => "Settings",
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Page::Overview => "Your local stack at a glance.",
+            Page::Services => "Start, stop and inspect the engines behind your projects.",
+            Page::Sites => "Projects Conite has discovered on this machine.",
+            Page::Runtimes => "The language toolchains your projects can use.",
+            Page::Logs => "Live output from every service.",
+            Page::Settings => "Appearance, startup and where Conite keeps its files.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceFilter {
+    All,
+    Running,
+    Stopped,
+}
+
+pub struct Toast {
+    pub message: String,
+    pub error: bool,
+    pub until: f64,
+}
+
+pub struct AddSiteForm {
+    pub path: TextEdit,
+    pub error: Option<String>,
+}
+
+pub struct ServiceForm {
+    pub kind: ServiceKind,
+    pub port: TextEdit,
+    pub binary: TextEdit,
+    pub autostart: bool,
+    pub error: Option<String>,
+}
+
+pub enum Modal {
+    AddSite(Box<AddSiteForm>),
+    Service(Box<ServiceForm>),
+    Install(ServiceKind),
+    Theme,
+    RemoveSite { id: u64, name: String },
+}
+
+pub struct ConiteApp {
+    pub core: Conite,
+    pub events: Receiver<CoreEvent>,
+    pub page: Page,
+    pub services: Vec<ServiceSnapshot>,
+    pub sites: Vec<Site>,
+    pub settings: Settings,
+    pub logs: BTreeMap<ServiceKind, VecDeque<LogLine>>,
+    pub runtimes: Vec<RuntimeInfo>,
+    pub modal: Option<Modal>,
+    pub filter: ServiceFilter,
+    pub log_filter: Option<ServiceKind>,
+    pub toast: Option<Toast>,
+    pub pending_restart: Option<ServiceKind>,
+    /// The custom Conite mark, rasterized from assets/conite.svg in both ink variants.
+    pub logo_dark: Option<Image>,
+    pub logo_light: Option<Image>,
+    pub update: Option<UpdateInfo>,
+    pub update_checking: bool,
+    pub update_error: Option<String>,
+    pub next_update_check: f64,
+}
+
+impl ConiteApp {
+    pub fn new() -> ConiteApp {
+        let (core, events) = Conite::open();
+        let services = core.snapshot();
+        let sites = core.sites();
+        let settings = core.settings();
+        let mut logs = BTreeMap::new();
+        for kind in ServiceKind::ALL {
+            logs.insert(kind, core.logs(kind, 400).into_iter().collect());
+        }
+        ConiteApp {
+            core,
+            events,
+            page: Page::Overview,
+            services,
+            sites,
+            settings,
+            logs,
+            runtimes: Vec::new(),
+            modal: None,
+            filter: ServiceFilter::All,
+            log_filter: None,
+            toast: None,
+            pending_restart: None,
+            logo_dark: None,
+            logo_light: None,
+            update: None,
+            update_checking: false,
+            update_error: None,
+            next_update_check: 0.0,
+        }
+    }
+
+    pub fn running(&self) -> usize {
+        self.services.iter().filter(|s| s.running()).count()
+    }
+
+    pub fn installed(&self) -> usize {
+        self.services.iter().filter(|s| s.installed()).count()
+    }
+
+    pub fn service(&self, kind: ServiceKind) -> Option<&ServiceSnapshot> {
+        self.services.iter().find(|s| s.kind == kind)
+    }
+
+    pub fn refresh_services(&mut self) {
+        self.services = self.core.snapshot();
+    }
+
+    pub fn refresh_sites(&mut self) {
+        self.sites = self.core.sites();
+    }
+
+    pub fn refresh_settings(&mut self) {
+        self.settings = self.core.settings();
+    }
+
+    pub fn toast(&mut self, message: impl Into<String>, error: bool, now: f64) {
+        self.toast = Some(Toast {
+            message: message.into(),
+            error,
+            until: now + 4.0,
+        });
+    }
+
+    pub fn open_add_site(&mut self) {
+        self.modal = Some(Modal::AddSite(Box::new(AddSiteForm {
+            path: TextEdit::default(),
+            error: None,
+        })));
+    }
+
+    pub fn open_service(&mut self, kind: ServiceKind) {
+        let settings: ServiceSettings = self.core.service_settings(kind);
+        let mut port = TextEdit::default();
+        port.replace_text(settings.port.to_string());
+        let mut binary = TextEdit::default();
+        if let Some(path) = &settings.binary {
+            binary.replace_text(path.clone());
+        }
+        self.modal = Some(Modal::Service(Box::new(ServiceForm {
+            kind,
+            port,
+            binary,
+            autostart: settings.autostart,
+            error: None,
+        })));
+    }
+
+    pub fn open_install(&mut self, kind: ServiceKind) {
+        self.modal = Some(Modal::Install(kind));
+    }
+
+    pub fn open_theme(&mut self) {
+        self.modal = Some(Modal::Theme);
+    }
+
+    pub fn confirm_remove(&mut self, site: &Site) {
+        self.modal = Some(Modal::RemoveSite {
+            id: site.id,
+            name: site.name.clone(),
+        });
+    }
+
+    pub fn browse_folder(&mut self, tx: &mut Tx) {
+        let options = rune::FileDialogOptions {
+            title: "Choose a project folder".to_owned(),
+            ..Default::default()
+        };
+        tx.open_folder(options, |s: &mut ConiteApp, result, _tx| {
+            if let Ok(Some(path)) = result
+                && let Some(Modal::AddSite(form)) = &mut s.modal
+            {
+                form.path.replace_text(path.to_string_lossy().to_string());
+                form.error = None;
+            }
+        });
+    }
+
+    pub fn browse_binary(&mut self, tx: &mut Tx) {
+        let options = rune::FileDialogOptions {
+            title: "Choose the service executable".to_owned(),
+            ..Default::default()
+        };
+        tx.open_file(options, |s: &mut ConiteApp, result, _tx| {
+            if let Ok(Some(path)) = result
+                && let Some(Modal::Service(form)) = &mut s.modal
+            {
+                form.binary.replace_text(path.to_string_lossy().to_string());
+                form.error = None;
+            }
+        });
+    }
+
+    pub fn submit_site(&mut self, tx: &mut Tx) {
+        let Some(Modal::AddSite(form)) = &mut self.modal else {
+            return;
+        };
+        let path = PathBuf::from(form.path.text.trim());
+        if form.path.text.trim().is_empty() {
+            form.error = Some("Choose the folder your project lives in.".to_owned());
+            return;
+        }
+        match self.core.add_site(&path) {
+            Ok(site) => {
+                let label = site.label();
+                self.modal = None;
+                self.refresh_sites();
+                self.toast(
+                    format!("Added {} · {}", site.name, label),
+                    false,
+                    tx.clock(),
+                );
+            }
+            Err(err) => form.error = Some(err),
+        }
+    }
+
+    pub fn remove_site(&mut self, id: u64, tx: &mut Tx) {
+        self.core.remove_site(id);
+        self.modal = None;
+        self.refresh_sites();
+        self.toast(
+            "Site removed. The project folder is untouched.",
+            false,
+            tx.clock(),
+        );
+    }
+
+    pub fn start(&mut self, kind: ServiceKind, tx: &mut Tx) {
+        match self.core.start(kind) {
+            Ok(()) => self.toast(format!("Starting {}.", kind.name()), false, tx.clock()),
+            Err(err) => self.toast(err, true, tx.clock()),
+        }
+        self.refresh_services();
+    }
+
+    pub fn stop(&mut self, kind: ServiceKind, tx: &mut Tx) {
+        self.core.stop(kind);
+        self.toast(format!("Stopping {}.", kind.name()), false, tx.clock());
+        self.refresh_services();
+    }
+
+    pub fn restart(&mut self, kind: ServiceKind, tx: &mut Tx) {
+        self.pending_restart = Some(kind);
+        self.core.stop(kind);
+        self.toast(format!("Restarting {}.", kind.name()), false, tx.clock());
+        self.refresh_services();
+    }
+
+    pub fn start_all(&mut self, tx: &mut Tx) {
+        let started = self
+            .services
+            .iter()
+            .filter(|s| s.installed() && s.stopped() && (!s.kind.needs_init() || s.data_ready))
+            .count();
+        self.core.start_all();
+        self.refresh_services();
+        if started == 0 {
+            self.toast("No stopped services are ready to start.", false, tx.clock());
+        } else {
+            self.toast(
+                format!(
+                    "Starting {started} service{}.",
+                    if started == 1 { "" } else { "s" }
+                ),
+                false,
+                tx.clock(),
+            );
+        }
+    }
+
+    pub fn stop_all(&mut self, tx: &mut Tx) {
+        let running = self.running();
+        self.core.stop_all();
+        self.refresh_services();
+        if running == 0 {
+            self.toast("Every service is already stopped.", false, tx.clock());
+        } else {
+            self.toast(
+                format!(
+                    "Stopping {running} service{}.",
+                    if running == 1 { "" } else { "s" }
+                ),
+                false,
+                tx.clock(),
+            );
+        }
+    }
+
+    pub fn save_service(&mut self, tx: &mut Tx) {
+        let Some(Modal::Service(form)) = &self.modal else {
+            return;
+        };
+        let port: u16 = match form.port.text.trim().parse() {
+            Ok(port) if port > 0 => port,
+            _ => {
+                if let Some(Modal::Service(form)) = &mut self.modal {
+                    form.error = Some("Use a port between 1 and 65535.".to_owned());
+                }
+                return;
+            }
+        };
+        let kind = form.kind;
+        let binary = form.binary.text.trim().to_owned();
+        let autostart = form.autostart;
+        if let Err(err) = self.core.set_port(kind, port) {
+            if let Some(Modal::Service(form)) = &mut self.modal {
+                form.error = Some(err);
+            }
+            return;
+        }
+        self.core.set_binary(
+            kind,
+            if binary.is_empty() {
+                None
+            } else {
+                Some(binary)
+            },
+        );
+        self.core.set_autostart(kind, autostart);
+        self.modal = None;
+        self.refresh_services();
+        self.toast(
+            format!("{} settings saved.", kind.name()),
+            false,
+            tx.clock(),
+        );
+    }
+
+    pub fn install(&mut self, kind: ServiceKind, tx: &mut Tx) {
+        match self.core.install(kind) {
+            Ok(()) => self.toast(format!("Installing {}…", kind.name()), false, tx.clock()),
+            Err(err) => self.toast(err, true, tx.clock()),
+        }
+        self.refresh_services();
+    }
+
+    pub fn initialize(&mut self, kind: ServiceKind, tx: &mut Tx) {
+        match self.core.initialize(kind) {
+            Ok(()) => self.toast(
+                format!("Preparing {}'s data directory.", kind.name()),
+                false,
+                tx.clock(),
+            ),
+            Err(err) => self.toast(err, true, tx.clock()),
+        }
+        self.refresh_services();
+    }
+
+    pub fn choose_theme(&mut self, id: &str, tx: &mut Tx) {
+        self.core.set_theme(id);
+        self.settings.theme = id.to_owned();
+        self.modal = None;
+        self.toast("Theme updated.", false, tx.clock());
+    }
+
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.core.set_appearance(appearance);
+        self.settings.appearance = appearance;
+    }
+
+    pub fn set_start_services(&mut self, on: bool) {
+        self.core.set_start_services(on);
+        self.settings.start_services = on;
+    }
+
+    pub fn set_check_updates(&mut self, on: bool) {
+        self.core.set_check_updates(on);
+        self.settings.check_updates = on;
+        if on {
+            self.next_update_check = 0.0;
+        }
+    }
+
+    pub fn check_updates(&mut self, tx: &mut Tx) {
+        if !conite_core::update::configured() {
+            self.toast(
+                "This build wasn't configured with a GitHub repository.",
+                true,
+                tx.clock(),
+            );
+            return;
+        }
+        if self.update_checking {
+            return;
+        }
+        self.update_checking = true;
+        self.update_error = None;
+        self.core.check_updates(env!("CARGO_PKG_VERSION"));
+        self.next_update_check = tx.clock() + 6.0 * 3600.0;
+        self.toast("Checking for updates…", false, tx.clock());
+    }
+
+    pub fn download_update(&mut self, tx: &mut Tx) {
+        let Some(update) = &self.update else { return };
+        if let Err(err) = tx.open_url(&update.download_url) {
+            self.toast(err.to_string(), true, tx.clock());
+        }
+    }
+
+    pub fn open_release(&mut self, tx: &mut Tx) {
+        let Some(update) = &self.update else { return };
+        if let Err(err) = tx.open_url(&update.page_url) {
+            self.toast(err.to_string(), true, tx.clock());
+        }
+    }
+
+    pub fn reveal(&self, tx: &mut Tx, path: &Path) {
+        let _ = tx.reveal_path(path);
+    }
+
+    pub fn open_path(&self, tx: &mut Tx, path: &Path) {
+        let _ = tx.open_path(path);
+    }
+
+    pub fn refresh_runtimes(&mut self) {
+        self.core.refresh_runtimes();
+    }
+
+    pub fn apply(&mut self, event: CoreEvent, now: f64, tx: &mut Tx) {
+        match event {
+            CoreEvent::Service(_) => self.refresh_services(),
+            CoreEvent::Log(line) => {
+                let lines = self.logs.entry(line.service).or_default();
+                lines.push_back(line);
+                while lines.len() > 800 {
+                    lines.pop_front();
+                }
+            }
+            CoreEvent::LogsCleared(kind) => match kind {
+                Some(kind) => {
+                    if let Some(lines) = self.logs.get_mut(&kind) {
+                        lines.clear();
+                    }
+                }
+                None => {
+                    for lines in self.logs.values_mut() {
+                        lines.clear();
+                    }
+                }
+            },
+            CoreEvent::Sites => self.refresh_sites(),
+            CoreEvent::Settings => self.refresh_settings(),
+            CoreEvent::Install(_) => self.refresh_services(),
+            CoreEvent::InstallLine(_) => {}
+            CoreEvent::Update(result) => {
+                self.update_checking = false;
+                match result {
+                    Ok(Some(info)) => {
+                        let announce =
+                            self.update.as_ref().map(|u| &u.version) != Some(&info.version);
+                        self.update = Some(info.clone());
+                        self.update_error = None;
+                        if announce {
+                            self.toast(
+                                format!("Conite {} is available.", info.version),
+                                false,
+                                now,
+                            );
+                        }
+                    }
+                    Ok(None) => {
+                        self.update = None;
+                        self.update_error = None;
+                    }
+                    Err(err) => self.update_error = Some(err),
+                }
+            }
+            CoreEvent::Runtimes(runtimes) => self.runtimes = runtimes,
+            CoreEvent::Toast { message, error } => self.toast(message, error, now),
+        }
+        let _ = tx;
+    }
+
+    pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        while let Ok(event) = self.events.try_recv() {
+            self.apply(event, now, tx);
+            changed = true;
+        }
+        if let Some(kind) = self.pending_restart
+            && self.service(kind).is_some_and(|s| s.stopped())
+        {
+            self.pending_restart = None;
+            if let Err(err) = self.core.start(kind) {
+                self.toast(err, true, now);
+            }
+            self.refresh_services();
+            changed = true;
+        }
+        if let Some(toast) = &self.toast {
+            if now >= toast.until {
+                self.toast = None;
+                changed = true;
+            } else {
+                tx.wake_at(toast.until);
+            }
+        }
+        if self.settings.check_updates
+            && conite_core::update::configured()
+            && !self.update_checking
+            && now >= self.next_update_check
+        {
+            self.update_checking = true;
+            self.core.check_updates(env!("CARGO_PKG_VERSION"));
+            self.next_update_check = now + 6.0 * 3600.0;
+            changed = true;
+        }
+        if self.settings.check_updates && conite_core::update::configured() {
+            tx.wake_at(self.next_update_check);
+        }
+        // Tick only while a service is actually running: the elapsed time is the one thing on
+        // these pages that changes without an event, and an idle window should stay at rest.
+        let live = self.services.iter().any(ServiceSnapshot::running);
+        if live && matches!(self.page, Page::Overview | Page::Services) && self.toast.is_none() {
+            tx.wake_at(now + 1.0);
+            changed = true;
+        }
+        changed
+    }
+}
+
+/// A human duration for uptimes: "12s", "4m 12s", "2h 09m".
+pub fn duration(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    }
+}

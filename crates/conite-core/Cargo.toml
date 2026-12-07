@@ -1,0 +1,19 @@
+[package]
+name = "conite-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Conite's local service supervisor, project detection and configuration"
+
+[dependencies]
+chrono.workspace = true
+dirs.workspace = true
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

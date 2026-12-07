@@ -1,0 +1,83 @@
+//! Where Conite keeps its configuration, managed binaries, service data and logs.
+
+use std::path::{Path, PathBuf};
+
+use crate::service::ServiceKind;
+
+/// Every directory Conite owns, resolved once at start.
+#[derive(Clone, Debug)]
+pub struct Paths {
+    pub config_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub logs_dir: PathBuf,
+    /// Conite-managed service binaries (portable downloads) live here.
+    pub bin_dir: PathBuf,
+    /// Runtime files: pid files, unix sockets, temp config.
+    pub run_dir: PathBuf,
+    pub config_file: PathBuf,
+}
+
+impl Paths {
+    pub fn discover() -> Paths {
+        let config_root = dirs::config_dir().unwrap_or_else(|| PathBuf::from(".config"));
+        let data_root = dirs::data_dir().unwrap_or_else(|| PathBuf::from(".local/share"));
+        let config_dir = config_root.join("conite");
+        let data_dir = data_root.join("conite");
+        Paths {
+            config_file: config_dir.join("conite.json"),
+            logs_dir: data_dir.join("logs"),
+            bin_dir: data_dir.join("bin"),
+            run_dir: data_dir.join("run"),
+            config_dir,
+            data_dir,
+        }
+    }
+
+    pub fn ensure(&self) -> std::io::Result<()> {
+        for dir in [
+            &self.config_dir,
+            &self.data_dir,
+            &self.logs_dir,
+            &self.bin_dir,
+            &self.run_dir,
+        ] {
+            std::fs::create_dir_all(dir)?;
+        }
+        Ok(())
+    }
+
+    pub fn service_data(&self, kind: ServiceKind) -> PathBuf {
+        self.data_dir.join("services").join(kind.slug())
+    }
+
+    pub fn service_log(&self, kind: ServiceKind) -> PathBuf {
+        self.logs_dir.join(format!("{}.log", kind.slug()))
+    }
+
+    pub fn service_run(&self, kind: ServiceKind) -> PathBuf {
+        self.run_dir.join(kind.slug())
+    }
+
+    /// A directory-safe slug: "My Site" becomes "my-site".
+    pub fn slug(text: &str) -> String {
+        let mut out = String::new();
+        for ch in text.chars() {
+            if ch.is_ascii_alphanumeric() {
+                out.push(ch.to_ascii_lowercase());
+            } else if !out.ends_with('-') {
+                out.push('-');
+            }
+        }
+        let trimmed = out.trim_matches('-').to_owned();
+        if trimmed.is_empty() {
+            "site".to_owned()
+        } else {
+            trimmed
+        }
+    }
+
+    /// A path as a config file (nginx, apache) wants it: forward slashes.
+    pub fn unix_style(path: &Path) -> String {
+        path.to_string_lossy().replace('\\', "/")
+    }
+}

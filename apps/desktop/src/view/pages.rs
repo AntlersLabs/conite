@@ -1,0 +1,1650 @@
+//! The six dashboard pages.
+
+use conite_core::{
+    Appearance, Category, InstallState, RuntimeInfo, ServiceKind, ServiceSnapshot, ServiceStatus,
+    Site,
+};
+use conite_ui::brands;
+use conite_ui::components::{
+    card, dot, empty, field_label, framework_chip, kv, quiet_button, section, tile,
+};
+use conite_ui::palette::{Pal, over};
+use conite_ui::style::{
+    BODY, CODE, CODE_SMALL, FIGURE, H1, H3, MICRO, PAGE_PAD, UI, UI_MED, UI_SMALL,
+};
+use conite_ui::themes;
+use rune::{El, Icon, ScrollSpec, col, el, icon, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButtonVariant, Kit, Switch};
+use rune_theme_opencode::icons as ic;
+
+use super::{
+    action_button, framework_brand, icon_action, runtime_brand, service_brand, status_color,
+    status_widget,
+};
+use crate::app::{ConiteApp, Page, ServiceFilter, duration};
+
+// ---------------------------------------------------------------------------
+// Overview
+// ---------------------------------------------------------------------------
+
+pub fn overview(s: &ConiteApp, p: &Pal, k: &Kit, dark: bool) -> El {
+    let running = s.running();
+    let hero = card(p)
+        .w_full()
+        .padding(20.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(24.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(7.0)
+                        .child(
+                            row()
+                                .gap(7.0)
+                                .items_center()
+                                .child(dot(if running > 0 { p.success } else { p.faint }, 8.0))
+                                .child(text("LOCAL ENVIRONMENT".to_owned()).font(MICRO).color(p.faint).text_case(rune::TextCase::Uppercase)),
+                        )
+                        .child(text("Everything your stack needs, one window.".to_owned()).font(H1).color(p.text))
+                        .child(
+                            text(
+                                "MySQL, PostgreSQL, Redis, Nginx and Apache with Laravel, Rails, Phoenix and Django projects detected automatically."
+                                    .to_owned(),
+                            )
+                            .font(BODY)
+                            .color(p.muted)
+                            .max_w(560.0)
+                            .wrap(),
+                        ),
+                )
+                .child(
+                    col()
+                        .gap(10.0)
+                        .items_end()
+                        .child(
+                            row()
+                                .gap(6.0)
+                                .items_end()
+                                .child(text(running.to_string()).font(FIGURE).color(p.text))
+                                .child(text(format!("/ {}", s.services.len())).font(UI).color(p.faint).pb(4.0)),
+                        )
+                        .child(text("services running".to_owned()).font(UI_SMALL).color(p.muted)),
+                ),
+        );
+
+    let stats = row()
+        .w_full()
+        .gap(12.0)
+        .child(stat(
+            p,
+            &ic::SERVER,
+            "Services",
+            &format!("{running}/{}", s.services.len()),
+            "up and serving",
+        ))
+        .child(stat(
+            p,
+            &ic::GLOBE,
+            "Sites",
+            &s.sites.len().to_string(),
+            "projects registered",
+        ))
+        .child(stat(
+            p,
+            &ic::CODE,
+            "Runtimes",
+            &format!(
+                "{}/{}",
+                s.runtimes.iter().filter(|r| r.available()).count(),
+                s.runtimes.len().max(5)
+            ),
+            "toolchains found",
+        ))
+        .child(stat(
+            p,
+            &ic::OUTLINE_ROTATE_CLOCKWISE,
+            "Uptime",
+            &duration(s.core.uptime()),
+            "this session",
+        ));
+
+    let services = section(
+        p,
+        "Services",
+        Some(&format!("{running} of {} running", s.services.len())),
+        Some(quiet_button(
+            k,
+            "Manage",
+            Some(&ic::CHEVRON_RIGHT),
+            |s: &mut ConiteApp, _tx| s.page = Page::Services,
+        )),
+    );
+
+    let first_row = row()
+        .w_full()
+        .gap(12.0)
+        .child(service_card(p, k, dark, s, ServiceKind::Mysql))
+        .child(service_card(p, k, dark, s, ServiceKind::Postgres))
+        .child(service_card(p, k, dark, s, ServiceKind::Redis));
+    let second_row = row()
+        .w_full()
+        .gap(12.0)
+        .child(service_card(p, k, dark, s, ServiceKind::Nginx))
+        .child(service_card(p, k, dark, s, ServiceKind::Apache))
+        .child(
+            col()
+                .grow(1.0)
+                .h(158.0)
+                .center()
+                .gap(8.0)
+                .radius(12.0)
+                .border(1.0, p.border)
+                .border_dash(5.0, 4.0)
+                .cursor(rune::Cursor::Pointer)
+                .hover_fill(p.hover)
+                .on_press(|s: &mut ConiteApp| s.open_add_site())
+                .child(icon(&ic::PLUS, 18.0).color(p.icon_muted))
+                .child(text("Add a site".to_owned()).font(UI_MED).color(p.muted)),
+        );
+
+    let lower = row()
+        .w_full()
+        .gap(12.0)
+        .items_start()
+        .child(
+            col()
+                .grow(1.0)
+                .gap(12.0)
+                .child(sites_section(s, p, k, dark)),
+        )
+        .child(
+            col()
+                .w(310.0)
+                .gap(12.0)
+                .child(quick_actions(s, p))
+                .child(system_card(s, p)),
+        );
+
+    scroll_page(vec![hero, stats, services, first_row, second_row, lower])
+}
+
+fn stat(p: &Pal, glyph: &'static Icon, label: &str, value: &str, detail: &str) -> El {
+    card(p)
+        .grow(1.0)
+        .padding(15.0)
+        .gap(5.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(7.0)
+                .child(icon(glyph, 13.0).color(p.icon_muted))
+                .child(
+                    text(label.to_owned())
+                        .font(MICRO)
+                        .color(p.faint)
+                        .text_case(rune::TextCase::Uppercase),
+                ),
+        )
+        .child(text(value.to_owned()).font(FIGURE).color(p.text))
+        .child(text(detail.to_owned()).font(UI_SMALL).color(p.muted))
+}
+
+fn service_card(p: &Pal, k: &Kit, dark: bool, s: &ConiteApp, kind: ServiceKind) -> El {
+    let Some(service) = s.service(kind) else {
+        return el();
+    };
+    let (glyph, brand) = service_brand(kind);
+    let color = brands::brand_color(brand, dark);
+    let running = service.running();
+    let busy = service.busy();
+    let installing = service.installing();
+    let install_failed = service.install_state.failed() && !service.installed();
+    let status = if installing {
+        "Installing".to_owned()
+    } else if install_failed {
+        "Install failed".to_owned()
+    } else if !service.installed() {
+        "Not installed".to_owned()
+    } else {
+        service.status.label().to_owned()
+    };
+    let tint = if installing {
+        p.warning
+    } else if install_failed {
+        p.danger
+    } else {
+        status_color(p, &service.status)
+    };
+    let status_icon = if installing {
+        rune_kit::Spinner::new()
+            .size(11.0)
+            .color(p.warning)
+            .build(k)
+    } else {
+        dot(tint, 8.0)
+    };
+    let mut status_row = row()
+        .w_full()
+        .items_center()
+        .gap(10.0)
+        .child(tile(p, glyph, color, 34.0))
+        .child(el().grow(1.0))
+        .child(status_icon)
+        .child(text(status).font(UI_SMALL).color(if service.installed() {
+            p.muted
+        } else {
+            p.faint
+        }));
+    if let InstallState::Failed { message } = &service.install_state {
+        status_row = status_row.help(message.clone());
+    }
+
+    let mut action = if installing {
+        pending_button(k, "Installing…")
+    } else if !service.installed() {
+        action_button(
+            k,
+            "Install",
+            ButtonVariant::Outline,
+            Some(&ic::DOWNLOAD),
+            move |s, _tx| s.open_install(kind),
+        )
+    } else if running {
+        action_button(
+            k,
+            "Stop",
+            ButtonVariant::Outline,
+            Some(&ic::STOP),
+            move |s, tx| s.stop(kind, tx),
+        )
+    } else if service.kind.needs_init() && !service.data_ready {
+        action_button(
+            k,
+            "Set up",
+            ButtonVariant::Outline,
+            Some(&ic::SETTINGS_GEAR),
+            move |s, _tx| s.open_service(kind),
+        )
+    } else {
+        action_button(
+            k,
+            "Start",
+            ButtonVariant::Ghost,
+            Some(&conite_ui::icons::PLAY),
+            move |s, tx| s.start(kind, tx),
+        )
+    };
+    if busy {
+        action = action_button(k, "Working…", ButtonVariant::Ghost, None, |_, _| {});
+    }
+
+    card(p)
+        .grow(1.0)
+        .h(158.0)
+        .padding(15.0)
+        .gap(9.0)
+        .child(status_row)
+        .child(
+            col()
+                .gap(2.0)
+                .child(text(service.name.to_owned()).font(H3).color(p.text))
+                .child(
+                    text(service.tagline.to_owned())
+                        .font(UI_SMALL)
+                        .color(p.muted),
+                ),
+        )
+        .child(el().grow(1.0))
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.0)
+                .child(
+                    text(format!(":{}", service.port))
+                        .font(CODE_SMALL)
+                        .color(p.faint),
+                )
+                .child(el().grow(1.0))
+                .child(action),
+        )
+}
+
+fn sites_section(s: &ConiteApp, p: &Pal, k: &Kit, dark: bool) -> El {
+    let head = section(
+        p,
+        "Sites",
+        Some("Detected projects"),
+        Some(quiet_button(
+            k,
+            "View all",
+            Some(&ic::CHEVRON_RIGHT),
+            |s: &mut ConiteApp, _tx| s.page = Page::Sites,
+        )),
+    );
+    let body = if s.sites.is_empty() {
+        card(p).padding(0.0).w_full().child(empty(
+            p,
+            &ic::GLOBE,
+            "No sites yet",
+            "Add a Laravel, Rails, Phoenix or Django folder and Conite will recognise it.",
+            Some(action_button(
+                k,
+                "Add your first site",
+                ButtonVariant::Submit,
+                Some(&ic::PLUS),
+                |s, _tx| s.open_add_site(),
+            )),
+        ))
+    } else {
+        let mut list = card(p).w_full().padding(4.0);
+        for (i, site) in s.sites.iter().take(4).enumerate() {
+            if i > 0 {
+                list = list.child(el().w_full().h(1.0).fill(p.border));
+            }
+            list = list.child(compact_site_row(p, k, dark, site));
+        }
+        list
+    };
+    col().w_full().gap(10.0).child(head).child(body)
+}
+
+fn compact_site_row(p: &Pal, k: &Kit, dark: bool, site: &Site) -> El {
+    let (glyph, color) = match framework_brand(site.framework) {
+        Some((glyph, id)) => (glyph, brands::brand_color(id, dark)),
+        None => (&ic::FOLDER, p.icon_muted),
+    };
+    row()
+        .key(format!("site-{}", site.id))
+        .w_full()
+        .h(52.0)
+        .px(10.0)
+        .gap(10.0)
+        .items_center()
+        .radius(8.0)
+        .hover_fill(p.hover)
+        .child(
+            el().size(28.0, 28.0)
+                .radius(7.0)
+                .center()
+                .fill(over(p.layer1, color, if dark { 0.14 } else { 0.08 }))
+                .child(icon(glyph, 15.0).color(color)),
+        )
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .gap(1.0)
+                .child(
+                    text(site.name.clone())
+                        .font(UI_MED)
+                        .color(p.text)
+                        .truncate(),
+                )
+                .child(
+                    text(site.path.to_string_lossy().to_string())
+                        .font(CODE_SMALL)
+                        .color(p.faint)
+                        .truncate(),
+                ),
+        )
+        .child(text(site.label()).font(UI_SMALL).color(p.muted))
+        .child(icon_action(
+            k,
+            &ic::FOLDER,
+            "Open folder",
+            IconButtonVariant::Ghost,
+            {
+                let path = site.path.clone();
+                move |s, tx| s.open_path(tx, &path)
+            },
+        ))
+}
+
+fn quick_actions(s: &ConiteApp, p: &Pal) -> El {
+    let mut panel = card(p).w_full().padding(14.0).gap(4.0);
+    panel = panel
+        .child(
+            text("Quick actions".to_owned())
+                .font(H3)
+                .color(p.text)
+                .pb(6.0),
+        )
+        .child(action_row(
+            p,
+            &ic::PLUS,
+            "Add a site",
+            |s: &mut ConiteApp, _| s.open_add_site(),
+        ))
+        .child(action_row(
+            p,
+            &ic::APPEARANCE,
+            "Choose a theme",
+            |s: &mut ConiteApp, _| s.open_theme(),
+        ))
+        .child(action_row(
+            p,
+            &ic::TERMINAL,
+            "Open logs",
+            |s: &mut ConiteApp, _| s.page = Page::Logs,
+        ));
+    let data = s.core.paths().data_dir.clone();
+    panel
+        .child(action_row(
+            p,
+            &ic::FOLDER,
+            "Reveal data folder",
+            move |s: &mut ConiteApp, tx| s.reveal(tx, &data),
+        ))
+        .child(action_row(
+            p,
+            &ic::SETTINGS_GEAR,
+            "Settings",
+            |s: &mut ConiteApp, _| s.page = Page::Settings,
+        ))
+}
+
+fn action_row<S: 'static>(
+    p: &Pal,
+    glyph: &'static Icon,
+    label: &str,
+    on_press: impl Fn(&mut S, &mut rune::Tx) + 'static,
+) -> El {
+    row()
+        .w_full()
+        .h(30.0)
+        .px(7.0)
+        .gap(9.0)
+        .items_center()
+        .radius(6.0)
+        .cursor(rune::Cursor::Pointer)
+        .hover_fill(p.hover)
+        .on_press_tx(on_press)
+        .child(icon(glyph, 14.0).color(p.icon_muted))
+        .child(text(label.to_owned()).font(UI).color(p.muted))
+}
+
+fn system_card(s: &ConiteApp, p: &Pal) -> El {
+    card(p)
+        .w_full()
+        .padding(14.0)
+        .gap(10.0)
+        .child(text("System".to_owned()).font(H3).color(p.text))
+        .child(field_label(p, "Platform"))
+        .child(
+            text(format!(
+                "{} · {}",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ))
+            .font(UI)
+            .color(p.muted),
+        )
+        .child(field_label(p, "Data"))
+        .child(
+            text(s.core.paths().data_dir.to_string_lossy().to_string())
+                .font(CODE_SMALL)
+                .color(p.muted)
+                .wrap(),
+        )
+}
+
+// ---------------------------------------------------------------------------
+// Services
+// ---------------------------------------------------------------------------
+
+pub fn services(s: &ConiteApp, p: &Pal, k: &Kit) -> El {
+    let filters = row()
+        .gap(4.0)
+        .padding(3.0)
+        .radius(8.0)
+        .fill(p.layer2)
+        .child(filter_tab(
+            p,
+            "All",
+            s.filter == ServiceFilter::All,
+            |s: &mut ConiteApp| s.filter = ServiceFilter::All,
+        ))
+        .child(filter_tab(
+            p,
+            "Running",
+            s.filter == ServiceFilter::Running,
+            |s: &mut ConiteApp| s.filter = ServiceFilter::Running,
+        ))
+        .child(filter_tab(
+            p,
+            "Stopped",
+            s.filter == ServiceFilter::Stopped,
+            |s: &mut ConiteApp| s.filter = ServiceFilter::Stopped,
+        ));
+
+    let installing = s.services.iter().filter(|snap| snap.installing()).count();
+    let summary = if installing > 0 {
+        format!(
+            "{} installed · {} running · {installing} installing",
+            s.installed(),
+            s.running()
+        )
+    } else {
+        format!("{} installed · {} running", s.installed(), s.running())
+    };
+    let mut content = vec![
+        row()
+            .w_full()
+            .items_center()
+            .child(text(summary).font(UI_SMALL).color(p.muted))
+            .child(el().grow(1.0))
+            .child(filters),
+    ];
+
+    for category in [Category::Database, Category::Cache, Category::Web] {
+        let list: Vec<&ServiceSnapshot> = s
+            .services
+            .iter()
+            .filter(|snap| snap.category == category)
+            .filter(|snap| match s.filter {
+                ServiceFilter::All => true,
+                ServiceFilter::Running => snap.running() || snap.busy(),
+                ServiceFilter::Stopped => !snap.running() && !snap.busy(),
+            })
+            .collect();
+        if list.is_empty() {
+            continue;
+        }
+        content.push(service_group(p, k, category, &list));
+    }
+
+    if content.len() == 1 {
+        content.push(card(p).w_full().child(empty(
+            p,
+            &ic::SERVER,
+            "Nothing here",
+            "No services match this filter.",
+            None,
+        )));
+    }
+
+    scroll_page(content)
+}
+
+fn filter_tab(
+    p: &Pal,
+    label: &str,
+    active: bool,
+    on_press: impl Fn(&mut ConiteApp) + 'static,
+) -> El {
+    let tab = row()
+        .h(24.0)
+        .px(9.0)
+        .center_y()
+        .radius(6.0)
+        .cursor(rune::Cursor::Pointer)
+        .on_press(on_press)
+        .child(
+            text(label.to_owned())
+                .font(if active { UI_MED } else { UI })
+                .color(if active { p.text } else { p.muted }),
+        );
+    if active {
+        tab.fill(p.layer1).border(1.0, p.border)
+    } else {
+        tab
+    }
+}
+
+fn pending_button(k: &Kit, label: &str) -> El {
+    Button::new(label)
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .disabled(true)
+        .build(k)
+}
+
+fn service_group(p: &Pal, k: &Kit, category: Category, list: &[&ServiceSnapshot]) -> El {
+    let mut panel = card(p).w_full().padding(0.0);
+    panel = panel.child(
+        row()
+            .w_full()
+            .h(42.0)
+            .px(16.0)
+            .items_center()
+            .gap(8.0)
+            .child(
+                text(category.label().to_owned())
+                    .font(MICRO)
+                    .color(p.faint)
+                    .text_case(rune::TextCase::Uppercase),
+            )
+            .child(
+                text(list.len().to_string())
+                    .font(UI_SMALL)
+                    .color(p.faint)
+                    .px(5.0)
+                    .py(1.0)
+                    .radius(4.0)
+                    .fill(p.layer2),
+            ),
+    );
+    for (i, snap) in list.iter().enumerate() {
+        if i > 0 {
+            panel = panel.child(el().w_full().h(1.0).fill(p.border));
+        }
+        panel = panel.child(service_row(p, k, snap));
+    }
+    panel
+}
+
+fn service_row(p: &Pal, k: &Kit, snap: &ServiceSnapshot) -> El {
+    let kind = snap.kind;
+    let (glyph, brand) = service_brand(kind);
+    let brand_color = brands::brand_color(brand, p.dark);
+    let running = snap.running();
+    let busy = snap.busy();
+    let installing = snap.installing();
+    let install_failed = snap.install_state.failed() && !snap.installed();
+
+    let action = if installing {
+        pending_button(k, "Installing…")
+    } else if !snap.installed() {
+        action_button(
+            k,
+            "Install",
+            ButtonVariant::Outline,
+            Some(&ic::DOWNLOAD),
+            move |s: &mut ConiteApp, _tx| s.open_install(kind),
+        )
+    } else if running {
+        action_button(
+            k,
+            "Stop",
+            ButtonVariant::Outline,
+            Some(&ic::STOP),
+            move |s, tx| s.stop(kind, tx),
+        )
+    } else if busy {
+        action_button(
+            k,
+            if matches!(&snap.status, ServiceStatus::Stopping) {
+                "Stopping…"
+            } else {
+                "Starting…"
+            },
+            ButtonVariant::Ghost,
+            None,
+            |_, _| {},
+        )
+    } else {
+        action_button(
+            k,
+            "Start",
+            ButtonVariant::Ghost,
+            Some(&conite_ui::icons::PLAY),
+            move |s, tx| s.start(kind, tx),
+        )
+    };
+
+    let (status_label, status_color, status_glyph) = if installing {
+        (
+            "Installing",
+            p.warning,
+            rune_kit::Spinner::new()
+                .size(11.0)
+                .color(p.warning)
+                .build(k),
+        )
+    } else if install_failed {
+        ("Install failed", p.danger, dot(p.danger, 8.0))
+    } else if !snap.installed() {
+        ("Not installed", p.faint, dot(p.faint, 8.0))
+    } else {
+        (
+            snap.status.label(),
+            p.muted,
+            status_widget(p, k, &snap.status),
+        )
+    };
+    let mut status = row()
+        .w(104.0)
+        .gap(7.0)
+        .items_center()
+        .child(status_glyph)
+        .child(
+            text(status_label.to_owned())
+                .font(UI_SMALL)
+                .color(status_color),
+        );
+    if let InstallState::Failed { message } = &snap.install_state {
+        status = status.help(message.clone());
+    } else if let ServiceStatus::Failed { message } = &snap.status {
+        status = status.help(message.clone());
+    }
+
+    let mut meta = col().w(120.0).gap(1.0);
+    meta = meta.child(text(format!(":{}", snap.port)).font(CODE).color(p.text));
+    meta = if !snap.installed() {
+        meta
+    } else if snap.kind.needs_init() && !snap.data_ready {
+        meta.child(
+            text("Needs setup".to_owned())
+                .font(UI_SMALL)
+                .color(p.warning),
+        )
+    } else if running {
+        meta.child(
+            text(duration(snap.running_since.unwrap_or(0)))
+                .font(UI_SMALL)
+                .color(p.faint),
+        )
+    } else {
+        meta.child(text("Ready".to_owned()).font(UI_SMALL).color(p.faint))
+    };
+
+    row()
+        .key(format!("service-{}", kind.slug()))
+        .w_full()
+        .h(66.0)
+        .px(16.0)
+        .gap(12.0)
+        .items_center()
+        .child(tile(p, glyph, brand_color, 34.0))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .gap(2.0)
+                .child(
+                    row()
+                        .gap(7.0)
+                        .items_center()
+                        .child(text(snap.name.to_owned()).font(H3).color(p.text))
+                        .child(text(snap.tagline.to_owned()).font(UI_SMALL).color(p.faint)),
+                )
+                .child(
+                    text(snap.description.to_owned())
+                        .font(UI_SMALL)
+                        .color(p.muted)
+                        .truncate(),
+                ),
+        )
+        .child(meta)
+        .child(status)
+        .child(
+            row()
+                .gap(4.0)
+                .items_center()
+                .child(action)
+                .child(if running {
+                    icon_action(
+                        k,
+                        &ic::REFRESH,
+                        "Restart",
+                        IconButtonVariant::Ghost,
+                        move |s, tx| s.restart(kind, tx),
+                    )
+                } else {
+                    el()
+                })
+                .child(icon_action(
+                    k,
+                    &ic::TERMINAL,
+                    "Open logs",
+                    IconButtonVariant::Ghost,
+                    move |s, _tx| {
+                        s.page = Page::Logs;
+                        s.log_filter = Some(kind);
+                    },
+                ))
+                .child(icon_action(
+                    k,
+                    &ic::SETTINGS_GEAR,
+                    "Service settings",
+                    IconButtonVariant::Ghost,
+                    move |s, _tx| s.open_service(kind),
+                )),
+        )
+}
+
+// ---------------------------------------------------------------------------
+// Sites
+// ---------------------------------------------------------------------------
+
+pub fn sites(s: &ConiteApp, p: &Pal, k: &Kit) -> El {
+    if s.sites.is_empty() {
+        return scroll_page(
+            vec![
+                text("Projects are registered here; Conite reads their manifests on add.".to_owned()).font(UI_SMALL).color(p.muted),
+                card(p).w_full().child(empty(
+                    p,
+                    &ic::FOLDER_ADD_LEFT,
+                    "Bring in your first project",
+                    "Laravel, Rails, Phoenix and Django are recognised from the folder itself. Nothing is moved or changed on disk.",
+                    Some(action_button(k, "Choose a folder", ButtonVariant::Submit, Some(&ic::FOLDER), |s, _tx| s.open_add_site())),
+                )),
+            ],
+        );
+    }
+
+    let mut rows = Vec::new();
+    for chunk in s.sites.chunks(2) {
+        let mut line = row().w_full().gap(12.0).items_stretch();
+        for site in chunk {
+            line = line.child(site_card(p, k, site));
+        }
+        if chunk.len() == 1 {
+            line = line.child(el().grow(1.0));
+        }
+        rows.push(line);
+    }
+
+    let head = row().w_full().items_center().child(
+        text(format!(
+            "{} project{} · manifests detected automatically",
+            s.sites.len(),
+            if s.sites.len() == 1 { "" } else { "s" }
+        ))
+        .font(UI_SMALL)
+        .color(p.muted),
+    );
+
+    let mut children = vec![head];
+    children.extend(rows);
+    scroll_page(children)
+}
+
+fn site_card(p: &Pal, k: &Kit, site: &Site) -> El {
+    let (glyph, color) = match framework_brand(site.framework) {
+        Some((glyph, id)) => (glyph, brands::brand_color(id, p.dark)),
+        None => (&ic::FOLDER, p.icon_muted),
+    };
+    let path = site.path.clone();
+    let domain = site.domain.clone();
+    card(p)
+        .key(format!("site-card-{}", site.id))
+        .grow(1.0)
+        .padding(16.0)
+        .gap(12.0)
+        .child(
+            row()
+                .w_full()
+                .gap(11.0)
+                .items_start()
+                .child(tile(p, glyph, color, 36.0))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .gap(2.0)
+                        .child(text(site.name.clone()).font(H3).color(p.text).truncate())
+                        .child(
+                            text(site.path.to_string_lossy().to_string())
+                                .font(CODE_SMALL)
+                                .color(p.faint)
+                                .truncate(),
+                        ),
+                )
+                .child({
+                    let id = site.id;
+                    icon_action(
+                        k,
+                        &ic::TRASH,
+                        "Remove site",
+                        IconButtonVariant::Ghost,
+                        move |s, _tx| {
+                            if let Some(site) = s.sites.iter().find(|x| x.id == id) {
+                                let site = site.clone();
+                                s.confirm_remove(&site);
+                            }
+                        },
+                    )
+                }),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .items_center()
+                .child(framework_chip(
+                    p,
+                    framework_brand(site.framework).map(|(g, _)| g),
+                    &site.label(),
+                    color,
+                ))
+                .child(
+                    row()
+                        .h(22.0)
+                        .px(7.0)
+                        .gap(5.0)
+                        .items_center()
+                        .radius(6.0)
+                        .fill(p.layer2)
+                        .child(icon(&ic::GLOBE, 11.0).color(p.icon_muted))
+                        .child(text(domain).font(UI_SMALL).color(p.muted)),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    text(site.framework.language().to_owned())
+                        .font(UI_SMALL)
+                        .color(p.faint),
+                ),
+        )
+        .child(el().h(1.0).w_full().fill(p.border))
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(6.0)
+                .child(action_button(
+                    k,
+                    "Open folder",
+                    ButtonVariant::Ghost,
+                    Some(&ic::FOLDER),
+                    move |s, tx| s.open_path(tx, &path),
+                ))
+                .child(el().grow(1.0))
+                .child(text("Local".to_owned()).font(UI_SMALL).color(p.faint)),
+        )
+}
+
+// ---------------------------------------------------------------------------
+// Runtimes
+// ---------------------------------------------------------------------------
+
+pub fn runtimes(s: &ConiteApp, p: &Pal, dark: bool) -> El {
+    let found = s.runtimes.iter().filter(|r| r.available()).count();
+    let note = card(p)
+        .w_full()
+        .padding(14.0)
+        .child(
+            row()
+                .gap(10.0)
+                .items_center()
+                .child(icon(&ic::INFO, 15.0).color(p.icon_muted))
+                .child(
+                    text(
+                        "Conite uses the toolchains already on this machine. Managed runtime downloads arrive with the provisioning engine."
+                            .to_owned(),
+                    )
+                    .font(UI_SMALL)
+                    .color(p.muted)
+                    .grow(1.0)
+                    .wrap(),
+                ),
+        );
+
+    let mut rows = Vec::new();
+    for chunk in s.runtimes.chunks(3) {
+        let mut line = row().w_full().gap(12.0).items_stretch();
+        for info in chunk {
+            line = line.child(runtime_card(p, dark, info));
+        }
+        for _ in chunk.len()..3 {
+            line = line.child(el().grow(1.0));
+        }
+        rows.push(line);
+    }
+
+    let mut children = vec![
+        row().w_full().items_center().child(
+            text(format!(
+                "{found} of {} runtimes available",
+                s.runtimes.len().max(5)
+            ))
+            .font(UI_SMALL)
+            .color(p.muted),
+        ),
+        note,
+    ];
+    children.extend(rows);
+    if s.runtimes.is_empty() {
+        children.push(card(p).w_full().child(empty(
+            p,
+            &ic::CODE,
+            "Checking runtimes",
+            "Conite is asking your PATH for each toolchain.",
+            None,
+        )));
+    }
+    scroll_page(children)
+}
+
+fn runtime_card(p: &Pal, dark: bool, info: &RuntimeInfo) -> El {
+    let (glyph, id) = runtime_brand(info.kind);
+    let color = brands::brand_color(id, dark);
+    let available = info.available();
+    card(p)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .padding(15.0)
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(10.0)
+                .child(tile(p, glyph, color, 34.0))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(1.0)
+                        .child(text(info.name.to_owned()).font(H3).color(p.text))
+                        .child(text(info.serves.to_owned()).font(UI_SMALL).color(p.muted)),
+                )
+                .child(
+                    text(info.version.clone().unwrap_or_else(|| "—".to_owned()))
+                        .font(CODE_SMALL)
+                        .color(if available { p.text } else { p.faint })
+                        .px(6.0)
+                        .py(2.0)
+                        .radius(5.0)
+                        .fill(p.layer2),
+                ),
+        )
+        .child(el().h(1.0).w_full().fill(p.border))
+        .child(
+            text(
+                info.path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "Not found on PATH".to_owned()),
+            )
+            .font(CODE_SMALL)
+            .color(if available { p.faint } else { p.muted })
+            .w_full()
+            .truncate(),
+        )
+        .child(
+            row()
+                .gap(6.0)
+                .items_center()
+                .child(dot(if available { p.success } else { p.faint }, 8.0))
+                .child(
+                    text(
+                        if available {
+                            "Available"
+                        } else {
+                            "Not detected"
+                        }
+                        .to_owned(),
+                    )
+                    .font(UI_SMALL)
+                    .color(p.muted),
+                ),
+        )
+}
+
+// ---------------------------------------------------------------------------
+// Logs
+// ---------------------------------------------------------------------------
+
+pub fn logs(s: &ConiteApp, p: &Pal, k: &Kit) -> El {
+    let mut tabs = row()
+        .gap(4.0)
+        .padding(3.0)
+        .radius(9.0)
+        .fill(p.layer2)
+        .flex_wrap();
+    tabs = tabs.child(log_tab(p, "All", s.log_filter.is_none(), None, s));
+    for kind in ServiceKind::ALL {
+        tabs = tabs.child(log_tab(
+            p,
+            kind.name(),
+            s.log_filter == Some(kind),
+            Some(kind),
+            s,
+        ));
+    }
+
+    let mut lines: Vec<&conite_core::LogLine> = match s.log_filter {
+        Some(kind) => s
+            .logs
+            .get(&kind)
+            .map(|l| l.iter().collect())
+            .unwrap_or_default(),
+        None => s.logs.values().flat_map(|l| l.iter()).collect(),
+    };
+    if s.log_filter.is_none() {
+        lines.sort_by_key(|l| l.at);
+    }
+
+    let title = match s.log_filter {
+        Some(kind) => format!("{} output", kind.name()),
+        None => "All services".to_owned(),
+    };
+
+    let mut viewer = card(p).w_full().grow(1.0).min_h(0.0).padding(0.0);
+    viewer = viewer.child(
+        row()
+            .w_full()
+            .h(42.0)
+            .px(14.0)
+            .items_center()
+            .gap(8.0)
+            .child(dot(p.accent, 8.0))
+            .child(text(title).font(UI_MED).color(p.text))
+            .child(
+                text(format!("{} lines", lines.len()))
+                    .font(UI_SMALL)
+                    .color(p.faint),
+            )
+            .child(el().grow(1.0))
+            .child(icon_action(
+                k,
+                &ic::TRASH,
+                "Clear logs",
+                IconButtonVariant::Ghost,
+                move |s, tx| {
+                    s.core.clear_logs(s.log_filter);
+                    s.toast("Logs cleared.", false, tx.clock());
+                },
+            )),
+    );
+    viewer = viewer.child(el().w_full().h(1.0).fill(p.border));
+
+    if lines.is_empty() {
+        viewer = viewer.child(el().w_full().grow(1.0).center().child(empty(
+            p,
+            &ic::TERMINAL,
+            "No output yet",
+            "Start a service and its stdout and stderr will stream here, line by line.",
+            None,
+        )));
+    } else {
+        let mut body = col()
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .scroll(ScrollSpec::stick_bottom())
+            .padding(12.0)
+            .gap(1.0);
+        for (i, line) in lines.iter().rev().take(700).rev().enumerate() {
+            body = body.child(log_row(p, line, i));
+        }
+        viewer = viewer.child(body.grow(1.0));
+    }
+
+    col()
+        .w_full()
+        .h_full()
+        .padding(PAGE_PAD)
+        .gap(12.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .child(tabs)
+                .child(el().grow(1.0)),
+        )
+        .child(viewer)
+}
+
+fn log_tab(p: &Pal, label: &str, active: bool, kind: Option<ServiceKind>, s: &ConiteApp) -> El {
+    let mut tab = row()
+        .h(24.0)
+        .px(9.0)
+        .gap(6.0)
+        .center_y()
+        .radius(6.0)
+        .cursor(rune::Cursor::Pointer)
+        .on_press(move |s: &mut ConiteApp| s.log_filter = kind);
+    if let Some(snap) = kind.and_then(|kind| s.service(kind)) {
+        tab = tab.child(dot(status_color(p, &snap.status), 7.0));
+    }
+    tab = tab.child(
+        text(label.to_owned())
+            .font(if active { UI_MED } else { UI })
+            .color(if active { p.text } else { p.muted }),
+    );
+    if active {
+        tab.fill(p.layer1).border(1.0, p.border)
+    } else {
+        tab
+    }
+}
+
+fn log_row(p: &Pal, line: &conite_core::LogLine, index: usize) -> El {
+    let tint = match line.stream {
+        conite_core::Stream::Stderr => p.danger,
+        conite_core::Stream::System => p.accent,
+        conite_core::Stream::Stdout => p.faint,
+    };
+    row()
+        .key(format!("log-line-{index}"))
+        .w_full()
+        .gap(10.0)
+        .items_start()
+        .child(
+            text(line.time())
+                .font(CODE_SMALL)
+                .color(p.faint)
+                .w(54.0)
+                .shrink(),
+        )
+        .child(
+            text(line.service.name().to_owned())
+                .font(CODE_SMALL)
+                .color(p.faint)
+                .w(64.0)
+                .shrink()
+                .truncate(),
+        )
+        .child(
+            text(line.stream.label().to_owned())
+                .font(CODE_SMALL)
+                .color(tint)
+                .w(24.0)
+                .shrink(),
+        )
+        .child(
+            text(line.text.clone())
+                .font(CODE_SMALL)
+                .color(if line.stream == conite_core::Stream::Stderr {
+                    p.text
+                } else {
+                    p.muted
+                })
+                .grow(1.0)
+                .wrap(),
+        )
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+pub fn settings(s: &ConiteApp, p: &Pal, k: &Kit, dark: bool) -> El {
+    let current = themes::all()
+        .iter()
+        .find(|t| t.id == s.settings.theme)
+        .copied();
+    let theme_name = current
+        .map(|t| t.name.clone())
+        .unwrap_or_else(|| "OpenCode".to_owned());
+
+    let appearance = card(p)
+        .w_full()
+        .padding(18.0)
+        .gap(16.0)
+        .child(section(p, "Appearance", None, None))
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(2.0)
+                        .child(text("Theme".to_owned()).font(UI_MED).color(p.text))
+                        .child(
+                            text("Every theme from the original OpenCode palette.".to_owned())
+                                .font(UI_SMALL)
+                                .color(p.muted),
+                        ),
+                )
+                .child(theme_swatches(p))
+                .child(action_button(
+                    k,
+                    "Change",
+                    ButtonVariant::Outline,
+                    Some(&ic::APPEARANCE),
+                    |s, _tx| s.open_theme(),
+                ))
+                .child(
+                    text(theme_name)
+                        .font(UI_SMALL)
+                        .color(p.faint)
+                        .w(110.0)
+                        .truncate(),
+                ),
+        )
+        .child(el().w_full().h(1.0).fill(p.border))
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(2.0)
+                        .child(text("Mode".to_owned()).font(UI_MED).color(p.text))
+                        .child(
+                            text("System follows your desktop's light or dark setting.".to_owned())
+                                .font(UI_SMALL)
+                                .color(p.muted),
+                        ),
+                )
+                .child(appearance_choice(
+                    p,
+                    "System",
+                    s.settings.appearance == Appearance::System,
+                    |s| s.set_appearance(Appearance::System),
+                ))
+                .child(appearance_choice(
+                    p,
+                    "Light",
+                    s.settings.appearance == Appearance::Light,
+                    |s| s.set_appearance(Appearance::Light),
+                ))
+                .child(appearance_choice(
+                    p,
+                    "Dark",
+                    s.settings.appearance == Appearance::Dark,
+                    |s| s.set_appearance(Appearance::Dark),
+                )),
+        );
+
+    let general = card(p)
+        .w_full()
+        .padding(18.0)
+        .gap(14.0)
+        .child(section(p, "General", None, None))
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(2.0)
+                        .child(
+                            text("Start services on launch".to_owned())
+                                .font(UI_MED)
+                                .color(p.text),
+                        )
+                        .child(
+                            text("Starts every installed service marked for autostart.".to_owned())
+                                .font(UI_SMALL)
+                                .color(p.muted),
+                        ),
+                )
+                .child(
+                    Switch::new(s.settings.start_services)
+                        .label("Start services on launch")
+                        .hide_label()
+                        .on_toggle(|s: &mut ConiteApp| {
+                            s.set_start_services(!s.settings.start_services)
+                        })
+                        .build(k),
+                ),
+        )
+        .child(el().w_full().h(1.0).fill(p.border))
+        .child(path_row(
+            p,
+            k,
+            "Data folder",
+            &s.core.paths().data_dir,
+            "Managed binaries, service data and logs.",
+            |s, tx, path| s.reveal(tx, path),
+        ))
+        .child(el().w_full().h(1.0).fill(p.border))
+        .child(path_row(
+            p,
+            k,
+            "Configuration",
+            &s.core.paths().config_file,
+            "Services, sites and preferences, as readable JSON.",
+            |s, tx, path| s.open_path(tx, path),
+        ))
+        .child(el().w_full().h(1.0).fill(p.border))
+        .child(path_row(
+            p,
+            k,
+            "Managed binaries",
+            &s.core.paths().bin_dir,
+            "Portable service archives resolve from here before PATH.",
+            |s, tx, path| s.reveal(tx, path),
+        ));
+
+    let configured = conite_core::update::configured();
+    let checking =
+        configured && s.settings.check_updates && (s.update_checking || s.next_update_check <= 0.0);
+    let (update_status, update_ink) = if !configured {
+        (
+            "Updates aren't configured for this build.".to_owned(),
+            p.faint,
+        )
+    } else if !s.settings.check_updates {
+        ("Automatic checks are off.".to_owned(), p.faint)
+    } else if checking {
+        ("Checking GitHub for a newer release…".to_owned(), p.muted)
+    } else if let Some(update) = &s.update {
+        (format!("Conite {} is available.", update.version), p.accent)
+    } else if let Some(error) = &s.update_error {
+        (format!("Couldn't check: {error}"), p.danger)
+    } else {
+        ("You're running the latest release.".to_owned(), p.muted)
+    };
+    let mut update_actions = row().gap(6.0).child(
+        Button::new("Check now")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .disabled(!configured || s.update_checking)
+            .on_press_tx(|s: &mut ConiteApp, tx| s.check_updates(tx))
+            .build(k),
+    );
+    if let Some(update) = &s.update {
+        let download = if update.asset.is_some() {
+            "Download update"
+        } else {
+            "Open release"
+        };
+        update_actions = update_actions
+            .child(
+                Button::new(download)
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Small)
+                    .on_press_tx(|s: &mut ConiteApp, tx| s.download_update(tx))
+                    .build(k),
+            )
+            .child(
+                Button::new("Notes")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press_tx(|s: &mut ConiteApp, tx| s.open_release(tx))
+                    .build(k),
+            );
+    }
+    let updates = card(p)
+        .w_full()
+        .padding(18.0)
+        .gap(14.0)
+        .child(section(p, "Updates", None, None))
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .gap(2.0)
+                        .child(text("Check for updates automatically".to_owned()).font(UI_MED).color(p.text))
+                        .child(
+                            text(format!(
+                                "Conite asks GitHub when it opens and every six hours. Current version {}.",
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .font(UI_SMALL)
+                            .color(p.muted),
+                        ),
+                )
+                .child(
+                    Switch::new(s.settings.check_updates)
+                        .label("Check for updates automatically")
+                        .hide_label()
+                        .on_toggle(|s: &mut ConiteApp| s.set_check_updates(!s.settings.check_updates))
+                        .build(k),
+                ),
+        )
+        .child(el().w_full().h(1.0).fill(p.border))
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(10.0)
+                .child(if checking {
+                    rune_kit::Spinner::new().size(12.0).color(p.muted).build(k)
+                } else {
+                    dot(update_ink, 8.0)
+                })
+                .child(text(update_status).font(UI_SMALL).color(update_ink).grow(1.0).wrap())
+                .child(update_actions),
+        )
+        .child(
+            text(
+                conite_core::update::repo()
+                    .map(|repo| format!("Source: github.com/{repo}"))
+                    .unwrap_or_else(|| "A released build is configured with its GitHub repository.".to_owned()),
+            )
+            .font(CODE_SMALL)
+            .color(p.faint),
+        );
+
+    let about = card(p)
+        .w_full()
+        .padding(18.0)
+        .gap(14.0)
+        .child(section(p, "About", None, None))
+        .child(
+            row()
+                .gap(12.0)
+                .items_center()
+                .child(
+                    el().size(42.0, 42.0)
+                        .radius(11.0)
+                        .center()
+                        .fill(over(p.layer1, p.accent, if dark { 0.14 } else { 0.08 }))
+                        .child(super::logo(s, p, 26.0)),
+                )
+                .child(
+                    col()
+                        .gap(2.0)
+                        .child(
+                            text(format!("Conite {}", env!("CARGO_PKG_VERSION")))
+                                .font(H3)
+                                .color(p.text),
+                        )
+                        .child(
+                            text(
+                                "A fast, native local development environment built in Rust."
+                                    .to_owned(),
+                            )
+                            .font(UI_SMALL)
+                            .color(p.muted),
+                        ),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    text(format!("{} themes", themes::all().len()))
+                        .font(UI_SMALL)
+                        .color(p.faint),
+                ),
+        )
+        .child(kv(p, "Engine", "Rune · GPU-rendered native UI"))
+        .child(kv(
+            p,
+            "Service process model",
+            "Direct child processes, one supervisor",
+        ))
+        .child(kv(p, "Licence", "MIT"));
+
+    scroll_page(vec![appearance, general, updates, about])
+}
+
+fn theme_swatches(p: &Pal) -> El {
+    row()
+        .gap(3.0)
+        .child(
+            el().size(18.0, 18.0)
+                .radius(5.0)
+                .fill(p.bg_base)
+                .border(1.0, p.border)
+                .a11y_hidden(),
+        )
+        .child(
+            el().size(18.0, 18.0)
+                .radius(5.0)
+                .fill(p.layer2)
+                .border(1.0, p.border)
+                .a11y_hidden(),
+        )
+        .child(
+            el().size(18.0, 18.0)
+                .radius(5.0)
+                .fill(p.accent)
+                .a11y_hidden(),
+        )
+}
+
+fn appearance_choice(
+    p: &Pal,
+    label: &str,
+    active: bool,
+    on_press: impl Fn(&mut ConiteApp) + 'static,
+) -> El {
+    let button = row()
+        .h(26.0)
+        .px(10.0)
+        .center_y()
+        .radius(6.0)
+        .cursor(rune::Cursor::Pointer)
+        .on_press(on_press)
+        .child(
+            text(label.to_owned())
+                .font(if active { UI_MED } else { UI })
+                .color(if active { p.text } else { p.muted }),
+        );
+    if active {
+        button.fill(p.layer2).border(1.0, p.border)
+    } else {
+        button.hover_fill(p.hover)
+    }
+}
+
+fn path_row(
+    p: &Pal,
+    k: &Kit,
+    label: &str,
+    path: &std::path::Path,
+    detail: &str,
+    on_reveal: impl Fn(&ConiteApp, &mut rune::Tx, &std::path::Path) + 'static,
+) -> El {
+    let path = path.to_path_buf();
+    let reveal_path = path.clone();
+    row()
+        .w_full()
+        .items_center()
+        .gap(12.0)
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .gap(2.0)
+                .child(text(label.to_owned()).font(UI_MED).color(p.text))
+                .child(
+                    text(path.to_string_lossy().to_string())
+                        .font(CODE_SMALL)
+                        .color(p.faint)
+                        .truncate(),
+                )
+                .child(text(detail.to_owned()).font(UI_SMALL).color(p.muted)),
+        )
+        .child(icon_action(
+            k,
+            &ic::FOLDER,
+            "Reveal",
+            IconButtonVariant::Ghost,
+            move |s, tx| on_reveal(s, tx, &reveal_path),
+        ))
+}
+
+fn scroll_page(children: Vec<El>) -> El {
+    super::scroll_page(children)
+}

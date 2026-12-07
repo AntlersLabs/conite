@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = ["apps/desktop", "crates/conite-core", "crates/conite-ui"]
+exclude = ["crates/opencode-ui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/AntlersLabs/conite"
+
+[workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "625012a6cb61cc48856734776c031d420b7ba206", default-features = false, features = [
+    "accessibility",
+    "dbus",
+    "metal-backend",
+    "native-file-dialog",
+    "svg",
+    "wayland-csd-title",
+] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "625012a6cb61cc48856734776c031d420b7ba206" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "625012a6cb61cc48856734776c031d420b7ba206" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+dirs = "6"
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 1
+
+[profile.dev.package.rune]
+opt-level = 3
+[profile.dev.package.rune-text]
+opt-level = 3
+[profile.dev.package.rune-gpu]
+opt-level = 3
+[profile.dev.package.rune-image]
+opt-level = 3
+[profile.dev.package.parley_engine]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Cargo does not inherit [patch.crates-io] from dependencies. Every Rune line must use the
+# same URL and rev as the dependency above.
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "625012a6cb61cc48856734776c031d420b7ba206" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "625012a6cb61cc48856734776c031d420b7ba206" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "625012a6cb61cc48856734776c031d420b7ba206" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "625012a6cb61cc48856734776c031d420b7ba206" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "625012a6cb61cc48856734776c031d420b7ba206" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "625012a6cb61cc48856734776c031d420b7ba206" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "625012a6cb61cc48856734776c031d420b7ba206" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "625012a6cb61cc48856734776c031d420b7ba206" }

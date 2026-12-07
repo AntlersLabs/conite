@@ -1,0 +1,3 @@
+[build]
+# 8 GiB of RAM on the reference Linux machine: keep rustc jobs from OOMing on Rune's GPU crates.
+jobs = 4

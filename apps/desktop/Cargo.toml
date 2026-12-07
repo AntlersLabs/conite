@@ -1,0 +1,19 @@
+[package]
+name = "conite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Conite - a fast local development environment for Laravel, Rails, Phoenix and Django"
+
+[[bin]]
+name = "conite"
+path = "src/main.rs"
+
+[dependencies]
+conite-core = { path = "../../crates/conite-core" }
+conite-ui = { path = "../../crates/conite-ui" }
+rune.workspace = true
+rune-kit.workspace = true
+rune-theme-opencode.workspace = true
