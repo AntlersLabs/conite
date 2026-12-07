@@ -249,7 +249,7 @@ fn new_project(p: &Pal, k: &Kit, form: &crate::app::NewProjectForm, layers: &mut
                         "Rust, nginx and the project's crates are downloaded automatically. Conite writes a small web app, builds it with cargo, registers the site and starts it. No terminal or separate installer is needed."
                             .to_owned()
                     } else {
-                        "PHP, Composer, nginx and — for starter kits — Node.js are downloaded automatically if they are missing. Conite creates the app, runs npm install/build when needed, configures SQLite, runs the first migrations and starts the site. No terminal or separate installer is needed."
+                        "A Composer already installed on this PC is reused. PHP, nginx and — for starter kits — Node.js are downloaded only if they are missing. Conite creates the app, runs npm install/build when needed, configures SQLite, runs the first migrations and starts the site. No terminal or separate installer is needed."
                             .to_owned()
                     })
                     .font(UI_SMALL)

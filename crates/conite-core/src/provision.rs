@@ -383,35 +383,115 @@ fn write_php_ini(ini: &Path, php_dir: &Path) -> Result<(), String> {
     fs::write(ini, text).map_err(|error| format!("Couldn't write {}: {error}", ini.display()))
 }
 
-/// Download Composer into Conite's managed folder. It is run with the managed PHP, never with a
-/// system PHP that may be missing or an unexpected version.
-pub fn ensure_composer(paths: &Paths, progress: Progress<'_>) -> Result<PathBuf, String> {
+/// Use Composer, in this order: Conite's managed copy, one already installed on this machine,
+/// then a download. It is always run with the managed PHP, never a system PHP that may be
+/// missing or an unexpected version.
+pub fn ensure_composer(
+    paths: &Paths,
+    php: &PhpRuntime,
+    progress: Progress<'_>,
+) -> Result<PathBuf, String> {
     let path = paths.bin_dir.join("composer.phar");
-    if path.is_file() && fs::metadata(&path).map(|m| m.len() > 1024).unwrap_or(false) {
+    if crate::detect::is_composer_phar(&path) && composer_runs(php, &path) {
         progress("Composer is ready", Some(0.15));
         return Ok(path);
     }
-    progress("Downloading Composer", Some(0.05));
+
+    progress("Checking for an existing Composer", Some(0.04));
+    for found in crate::detect::find_composer_phars() {
+        if !composer_runs(php, &found) {
+            continue;
+        }
+        progress("Using the Composer already on this PC", Some(0.09));
+        install_composer_from(&found, &path)?;
+        progress("Composer is ready", Some(0.15));
+        return Ok(path);
+    }
+
     let downloads = paths.data_dir.join("downloads");
     fs::create_dir_all(&downloads)
         .map_err(|error| format!("Couldn't create {}: {error}", downloads.display()))?;
     let temporary = downloads.join("composer.phar");
-    crate::update::download(
-        "https://getcomposer.org/composer-stable.phar",
-        &temporary,
-        &mut |done, total| {
+    let mut failure = String::new();
+    for (index, url) in COMPOSER_URLS.iter().enumerate() {
+        let _ = fs::remove_file(&temporary);
+        let label = if index == 0 {
+            "Downloading Composer"
+        } else {
+            "Trying a Composer mirror"
+        };
+        progress(label, Some(0.05));
+        let outcome = crate::update::download(url, &temporary, &mut |done, total| {
             let fraction = total
                 .filter(|total| *total > 0)
                 .map(|total| done as f32 / total as f32);
-            progress(
-                "Downloading Composer",
-                fraction.map(|fraction| 0.05 + fraction * 0.10),
-            );
-        },
-    )?;
-    fs::rename(&temporary, &path).map_err(|error| format!("Couldn't install Composer: {error}"))?;
-    progress("Composer is ready", Some(0.15));
-    Ok(path)
+            progress(label, fraction.map(|fraction| 0.05 + fraction * 0.10));
+        });
+        match outcome {
+            Ok(()) if crate::detect::is_composer_phar(&temporary) => {
+                let _ = fs::remove_file(&path);
+                fs::rename(&temporary, &path)
+                    .map_err(|error| format!("Couldn't install Composer: {error}"))?;
+                progress("Composer is ready", Some(0.15));
+                return Ok(path);
+            }
+            Ok(()) => failure = format!("{url} did not return a Composer phar"),
+            Err(error) => failure = error,
+        }
+    }
+    let _ = fs::remove_file(&temporary);
+    Err(format!(
+        "Composer couldn't be downloaded. {failure}\nInstall Composer, or make sure composer.phar is on PATH, then try again: Conite will use it instead of downloading."
+    ))
+}
+
+/// Prove that a discovered phar actually runs on the managed PHP before trusting it.
+fn composer_runs(php: &PhpRuntime, composer: &Path) -> bool {
+    let mut command = Command::new(&php.cli);
+    command
+        .arg("-c")
+        .arg(&php.ini)
+        .arg(composer)
+        .arg("--version")
+        .arg("--no-ansi")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide_console(&mut command);
+    command
+        .output()
+        .map(|output| {
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("Composer version")
+        })
+        .unwrap_or(false)
+}
+
+const COMPOSER_URLS: [&str; 2] = [
+    "https://getcomposer.org/composer-stable.phar",
+    "https://github.com/composer/composer/releases/latest/download/composer.phar",
+];
+
+fn install_composer_from(found: &Path, destination: &Path) -> Result<(), String> {
+    let staging = destination.with_file_name("composer.phar.part");
+    let _ = fs::remove_file(&staging);
+    fs::copy(found, &staging).map_err(|error| {
+        format!(
+            "Couldn't copy the existing Composer at {}: {error}",
+            found.display()
+        )
+    })?;
+    if !crate::detect::is_composer_phar(&staging) {
+        let _ = fs::remove_file(&staging);
+        return Err(format!(
+            "The Composer at {} isn't a usable phar.",
+            found.display()
+        ));
+    }
+    let _ = fs::remove_file(destination);
+    fs::rename(&staging, destination)
+        .map_err(|error| format!("Couldn't install Composer: {error}"))?;
+    Ok(())
 }
 
 struct NodeRelease {

@@ -53,7 +53,8 @@ fn creates_a_laravel_project_with_managed_php() {
         "managed PHP reports its version"
     );
 
-    let composer = provision::ensure_composer(&paths, &mut report).expect("download Composer");
+    let composer =
+        provision::ensure_composer(&paths, &php, &mut report).expect("download Composer");
     assert!(composer.is_file());
 
     let target = root.join("hello-laravel");

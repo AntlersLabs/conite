@@ -738,7 +738,7 @@ impl Conite {
                             let mut scaled = |label: &str, percent: Option<f32>| {
                                 stage(label, percent.map(|percent| 0.17 + percent * 0.07));
                             };
-                            provision::ensure_composer(&core.paths, &mut scaled)?
+                            provision::ensure_composer(&core.paths, &php, &mut scaled)?
                         };
                         stage("Preparing nginx", Some(0.25));
                         core.ensure_service_installed(ServiceKind::Nginx, &mut stage)?;

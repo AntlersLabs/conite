@@ -6,6 +6,126 @@ use crate::config::ServiceSettings;
 use crate::paths::Paths;
 use crate::service::ServiceKind;
 
+fn candidate_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    let direct = dir.join(name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let phar = dir.join(format!("{name}.phar"));
+    if phar.is_file() {
+        return Some(phar);
+    }
+    #[cfg(windows)]
+    {
+        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".to_owned());
+        for ext in pathext.split(';').filter(|ext| !ext.is_empty()) {
+            let path = dir.join(format!("{name}{}", ext.to_lowercase()));
+            if path.is_file() {
+                return Some(path);
+            }
+            let path = dir.join(format!("{name}{ext}"));
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+        let bat = dir.join(format!("{name}.bat"));
+        if bat.is_file() {
+            return Some(bat);
+        }
+    }
+    None
+}
+
+/// Self-contained Composer phars already on this machine, in preference order: PATH entries,
+/// Composer-Setup, Herd, Laragon, Scoop or a manual install. Downloading is the fallback.
+pub fn find_composer_phars() -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    // Scan every PATH entry. Stopping at the first `composer` would let a Unix launcher in
+    // Git Bash shadow a real Composer later in PATH.
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    dirs.extend(common_bin_dirs().iter().map(PathBuf::from));
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(
+            PathBuf::from(local)
+                .join("Microsoft")
+                .join("WinGet")
+                .join("Links"),
+        );
+    }
+    for dir in dirs {
+        // A Windows launcher is usually composer.bat next to composer.phar.
+        candidates.push(dir.join("composer.phar"));
+        if let Some(found) = candidate_file(&dir, "composer") {
+            candidates.push(found);
+        }
+    }
+
+    if let Some(home) = dirs::home_dir() {
+        for relative in [
+            ".config/herd/bin/composer.phar",
+            ".config/herd/bin/composer",
+            "Herd/bin/composer.phar",
+            "composer.phar",
+            "scoop/apps/composer/current/composer.phar",
+            "scoop/shims/composer.phar",
+        ] {
+            candidates.push(home.join(relative));
+        }
+    }
+
+    if let Some(composer_home) = std::env::var_os("COMPOSER_HOME") {
+        candidates.push(PathBuf::from(composer_home).join("vendor/bin/composer.phar"));
+    }
+
+    #[cfg(windows)]
+    {
+        for env in ["ProgramData", "LOCALAPPDATA", "APPDATA"] {
+            if let Some(root) = std::env::var_os(env) {
+                let root = PathBuf::from(root);
+                candidates.push(root.join("ComposerSetup/bin/composer.phar"));
+                candidates.push(root.join("Composer/vendor/bin/composer.phar"));
+                candidates.push(root.join("Herd/bin/composer.phar"));
+            }
+        }
+        candidates.push(PathBuf::from(r"C:\laragon\bin\composer\composer.phar"));
+        candidates.push(PathBuf::from(r"C:\tools\composer\composer.phar"));
+    }
+
+    let mut found = Vec::new();
+    for candidate in candidates {
+        if is_composer_phar(&candidate) && !found.contains(&candidate) {
+            found.push(candidate);
+        }
+    }
+    found
+}
+
+/// A usable Composer is a PHP phar: it starts with PHP and carries an embedded archive. A
+/// launcher script or a truncated download must not be mistaken for one.
+pub fn is_composer_phar(path: &Path) -> bool {
+    use std::io::Read as _;
+
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() < 64 * 1024 {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut head = Vec::new();
+    if file.take(64 * 1024).read_to_end(&mut head).is_err() {
+        return false;
+    }
+    let head = String::from_utf8_lossy(&head);
+    head.contains("<?php") && head.contains("__HALT_COMPILER")
+}
+
 pub fn find_on_path(name: &str) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
@@ -404,6 +524,36 @@ mod tests {
 
         std::fs::write(&empty, b"MZ\0\0").expect("pe header");
         assert!(is_executable(&empty), "a PE image is accepted");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod composer_tests {
+    use super::*;
+
+    #[test]
+    fn only_self_contained_composer_phars_are_accepted() {
+        let root = std::env::temp_dir().join(format!("conite-composer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("test dir");
+
+        let launcher = root.join("composer");
+        std::fs::write(&launcher, "@echo off\r\nphp composer.phar %*\r\n").expect("launcher");
+        assert!(!is_composer_phar(&launcher), "a launcher is not a phar");
+
+        let tiny = root.join("tiny.phar");
+        std::fs::write(&tiny, "<?php __HALT_COMPILER();").expect("tiny phar");
+        assert!(!is_composer_phar(&tiny), "a truncated download is rejected");
+
+        let phar = root.join("composer.phar");
+        let mut bytes =
+            b"#!/usr/bin/env php\n<?php\nPhar::mapPhar('composer.phar');\n__HALT_COMPILER(); ?>\n"
+                .to_vec();
+        bytes.resize(64 * 1024, 0);
+        std::fs::write(&phar, bytes).expect("phar");
+        assert!(is_composer_phar(&phar), "a self-contained phar is accepted");
 
         let _ = std::fs::remove_dir_all(root);
     }

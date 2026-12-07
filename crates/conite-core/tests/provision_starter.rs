@@ -39,7 +39,8 @@ fn creates_a_react_inertia_project() {
     };
 
     let php = provision::ensure_php(&paths, &mut report).expect("download PHP");
-    let composer = provision::ensure_composer(&paths, &mut report).expect("download Composer");
+    let composer =
+        provision::ensure_composer(&paths, &php, &mut report).expect("download Composer");
     let node = provision::ensure_node(&paths, &mut report).expect("download Node");
     assert!(node.node.is_file(), "managed node exists: {:?}", node.node);
     assert!(node.npm_cli.is_file(), "npm CLI exists: {:?}", node.npm_cli);
