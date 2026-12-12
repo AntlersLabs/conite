@@ -2670,6 +2670,8 @@ fn prepare_nginx(root: &Path, port: u16) -> Result<PathBuf, String> {
          error_log \"{logs}/error.log\" info;\n\
          events {{ worker_connections 1024; }}\n\
          http {{\n\
+           server_names_hash_bucket_size 128;\n\
+           server_names_hash_max_size 1024;\n\
            include \"{sites}/*.conf\";\n\
            default_type application/octet-stream;\n\
            access_log \"{logs}/access.log\";\n\

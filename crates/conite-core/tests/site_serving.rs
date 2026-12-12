@@ -271,6 +271,14 @@ while true; do sleep 1; done
     )
     .expect("nginx.conf");
     assert!(
+        nginx_conf.contains("server_names_hash_bucket_size 128;"),
+        "long site names get a large enough server_names hash bucket: {nginx_conf}"
+    );
+    assert!(
+        nginx_conf.contains("server_names_hash_max_size 1024;"),
+        "the server_names hash can hold every site: {nginx_conf}"
+    );
+    assert!(
         nginx_conf.contains("listen 127.0.0.1:8099 default_server;"),
         "the welcome block is the IPv4 default on the web port: {nginx_conf}"
     );
