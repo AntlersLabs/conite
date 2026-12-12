@@ -41,6 +41,7 @@ pub fn view(s: &ConiteApp, cx: &mut Cx<ConiteApp>) -> El {
 }
 
 pub fn setup(s: &mut ConiteApp, waker: Waker) {
+    s.waker = Some(waker.clone());
     s.core.set_waker(waker.clone());
     let cache = ImageCache::new(waker);
     s.logo_dark = Some(load_logo(&cache, false));
@@ -88,6 +89,7 @@ pub fn poll(s: &mut ConiteApp, now: f64, tx: &mut Tx) -> bool {
 }
 
 pub fn on_close(s: &mut ConiteApp, _tx: &mut Tx) {
+    s.stop_terminal();
     s.core.shutdown();
 }
 
@@ -153,6 +155,14 @@ fn sidebar(s: &ConiteApp, p: &Pal, k: &Kit) -> El {
         .child(nav_item(
             p,
             &ic::TERMINAL,
+            "Terminal",
+            s.page == Page::Terminal,
+            None,
+            |s: &mut ConiteApp| s.page = Page::Terminal,
+        ))
+        .child(nav_item(
+            p,
+            &ic::BULLET_LIST,
             "Logs",
             s.page == Page::Logs,
             None,
@@ -425,6 +435,7 @@ fn main(s: &ConiteApp, p: &Pal, k: &Kit, dark: bool) -> El {
         Page::Resources => pages::resources(s, p, k, dark),
         Page::Sites => pages::sites(s, p, k),
         Page::Runtimes => pages::runtimes(s, p, dark),
+        Page::Terminal => pages::terminal(s, p, k),
         Page::Logs => pages::logs(s, p, k),
         Page::Settings => pages::settings(s, p, k, dark),
     };
@@ -512,6 +523,7 @@ fn header_actions(s: &ConiteApp, k: &Kit) -> Vec<El> {
             Some(&ic::REFRESH),
             |s: &mut ConiteApp, _tx| s.refresh_runtimes(),
         )],
+        Page::Terminal => Vec::new(),
         Page::Logs => Vec::new(),
         Page::Settings => Vec::new(),
     }

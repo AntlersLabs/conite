@@ -20,7 +20,7 @@ pub mod runtime;
 pub mod service;
 pub mod update;
 
-pub use config::{Appearance, Config, ServiceSettings, Settings, Site, WebServer};
+pub use config::{Appearance, Config, DomainMode, ServiceSettings, Settings, Site, WebServer};
 pub use engine::{Conite, CoreEvent, ServiceSnapshot, ServiceStatus};
 pub use framework::{Detection, Framework, detect};
 pub use install::{InstallMethod, InstallPlan, InstallState, plan as install_plan};

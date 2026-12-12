@@ -1,16 +1,18 @@
 //! Conite's app state: the engine plus everything the dashboard needs on screen.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use conite_core::{
-    Appearance, Conite, CoreEvent, LogLine, ProjectEvent, ProjectKind, ProjectOutcome,
+    Appearance, Conite, CoreEvent, DomainMode, LogLine, ProjectEvent, ProjectKind, ProjectOutcome,
     ProjectRequest, ProjectTemplate, ResourceSnapshot, RuntimeInfo, ServiceKind, ServiceSettings,
     ServiceSnapshot, ServiceStatus, Settings, Site, TestFramework, UpdateInfo,
     update::InstallOutcome,
 };
-use rune::{Image, TextEdit, Tx};
+use rune::{Image, TextEdit, Tx, Waker};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -19,6 +21,7 @@ pub enum Page {
     Resources,
     Sites,
     Runtimes,
+    Terminal,
     Logs,
     Settings,
 }
@@ -31,6 +34,7 @@ impl Page {
             Page::Resources => "Resources",
             Page::Sites => "Sites",
             Page::Runtimes => "Runtimes",
+            Page::Terminal => "Terminal",
             Page::Logs => "Logs",
             Page::Settings => "Settings",
         }
@@ -43,10 +47,237 @@ impl Page {
             Page::Resources => "Live CPU and memory for every service.",
             Page::Sites => "Create projects or bring existing ones in, then serve them locally.",
             Page::Runtimes => "The language toolchains your projects can use.",
+            Page::Terminal => "Run commands in a project folder.",
             Page::Logs => "Live output from every service.",
             Page::Settings => "Appearance, startup and where Conite keeps its files.",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Editor {
+    VsCode,
+    Zed,
+    Cursor,
+}
+
+impl Editor {
+    pub fn name(self) -> &'static str {
+        match self {
+            Editor::VsCode => "VS Code",
+            Editor::Zed => "Zed",
+            Editor::Cursor => "Cursor",
+        }
+    }
+
+    fn command(self) -> &'static str {
+        match self {
+            Editor::VsCode => "code",
+            Editor::Zed => "zed",
+            Editor::Cursor => "cursor",
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mac_app(self) -> &'static str {
+        match self {
+            Editor::VsCode => "Visual Studio Code",
+            Editor::Zed => "Zed",
+            Editor::Cursor => "Cursor",
+        }
+    }
+}
+
+fn launch_editor(editor: Editor, path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        let mut command = Command::new("cmd");
+        command.arg("/C").arg(editor.command()).arg(path);
+        command.creation_flags(0x0800_0000);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let status = command.status()?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!(
+                "{} exited with {status}",
+                editor.name()
+            )))
+        };
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut command = Command::new(editor.command());
+        command
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        match command.spawn() {
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let status = Command::new("open")
+            .arg("-a")
+            .arg(editor.mac_app())
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!(
+                "open -a {} exited with {status}",
+                editor.mac_app()
+            )))
+        };
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut last = std::io::Error::from(std::io::ErrorKind::NotFound);
+        for program in editor_candidates(editor) {
+            let mut command = Command::new(&program);
+            command
+                .arg(path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            match command.spawn() {
+                Ok(_) => return Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => last = error,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last)
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn editor_candidates(editor: Editor) -> Vec<PathBuf> {
+    let command = editor.command();
+    let mut candidates = vec![PathBuf::from(command)];
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(home).join(".local/bin").join(command));
+    }
+    candidates.push(PathBuf::from("/usr/local/bin").join(command));
+    candidates.push(PathBuf::from("/usr/bin").join(command));
+    candidates.push(PathBuf::from("/snap/bin").join(command));
+    candidates
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn terminal_shell_command(line: &str) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        let mut process = Command::new("cmd");
+        process.arg("/C").arg(line);
+        process.creation_flags(0x0800_0000);
+        process
+    }
+    #[cfg(not(windows))]
+    {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
+        let mut process = Command::new(shell);
+        process.arg("-lc").arg(line);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            process.process_group(0);
+        }
+        process
+    }
+}
+
+fn read_terminal_stream<R: Read + Send + 'static>(
+    reader: R,
+    tx: Sender<TerminalEvent>,
+    waker: Option<Waker>,
+    error: bool,
+) {
+    for line in BufReader::new(reader).lines() {
+        let Ok(text) = line else { break };
+        if tx.send(TerminalEvent::Line { text, error }).is_err() {
+            break;
+        }
+        if let Some(wake) = &waker {
+            wake();
+        }
+    }
+}
+
+fn spawn_terminal_command(
+    command: String,
+    cwd: PathBuf,
+    tx: Sender<TerminalEvent>,
+    waker: Option<Waker>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("conite-terminal".to_owned())
+        .spawn(move || {
+            let mut builder = terminal_shell_command(&command);
+            builder
+                .current_dir(&cwd)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = match builder.spawn() {
+                Ok(child) => child,
+                Err(error) => {
+                    let _ = tx.send(TerminalEvent::Failed {
+                        message: format!("Couldn't start the shell: {error}"),
+                    });
+                    if let Some(wake) = &waker {
+                        wake();
+                    }
+                    return;
+                }
+            };
+            let pid = child.id();
+            let _ = tx.send(TerminalEvent::Started { pid });
+            if let Some(wake) = &waker {
+                wake();
+            }
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
+            let out_tx = tx.clone();
+            let out_wake = waker.clone();
+            let out = stdout.map(|reader| {
+                std::thread::spawn(move || read_terminal_stream(reader, out_tx, out_wake, false))
+            });
+            let err_tx = tx.clone();
+            let err_wake = waker.clone();
+            let err = stderr.map(|reader| {
+                std::thread::spawn(move || read_terminal_stream(reader, err_tx, err_wake, true))
+            });
+            let status = child.wait();
+            if let Some(out) = out {
+                let _ = out.join();
+            }
+            if let Some(err) = err {
+                let _ = err.join();
+            }
+            let code = status.ok().and_then(|status| status.code());
+            let _ = tx.send(TerminalEvent::Done { code });
+            if let Some(wake) = &waker {
+                wake();
+            }
+        });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +297,65 @@ pub struct Toast {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ResourcePoint {
     pub memory: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalLineKind {
+    Command,
+    Info,
+    Output,
+    Error,
+}
+
+pub struct TerminalLine {
+    pub text: String,
+    pub kind: TerminalLineKind,
+}
+
+pub enum TerminalEvent {
+    Started { pid: u32 },
+    Line { text: String, error: bool },
+    Done { code: Option<i32> },
+    Failed { message: String },
+}
+
+pub struct TerminalState {
+    pub input: TextEdit,
+    pub cwd: PathBuf,
+    pub site_id: Option<u64>,
+    pub lines: VecDeque<TerminalLine>,
+    pub history: Vec<String>,
+    pub running: bool,
+    pub pid: Option<u32>,
+    rx: Receiver<TerminalEvent>,
+    tx: Sender<TerminalEvent>,
+}
+
+impl TerminalState {
+    fn new(cwd: PathBuf, site_id: Option<u64>) -> TerminalState {
+        let (tx, rx) = channel();
+        TerminalState {
+            input: TextEdit::default(),
+            cwd,
+            site_id,
+            lines: VecDeque::new(),
+            history: Vec::new(),
+            running: false,
+            pid: None,
+            rx,
+            tx,
+        }
+    }
+
+    pub fn push_line(&mut self, text: impl Into<String>, kind: TerminalLineKind) {
+        self.lines.push_back(TerminalLine {
+            text: text.into(),
+            kind,
+        });
+        while self.lines.len() > 2000 {
+            self.lines.pop_front();
+        }
+    }
 }
 
 pub struct AddSiteForm {
@@ -137,6 +427,8 @@ pub struct ConiteApp {
     /// Bytes downloaded for the update in progress, and the server's total when known.
     pub update_progress: Option<(u64, Option<u64>)>,
     pub update_installing: bool,
+    pub terminal: TerminalState,
+    pub waker: Option<Waker>,
 }
 
 impl ConiteApp {
@@ -145,6 +437,11 @@ impl ConiteApp {
         let services = core.snapshot();
         let sites = core.sites();
         let settings = core.settings();
+        let terminal_site = sites.first().map(|site| site.id);
+        let terminal_cwd = sites
+            .first()
+            .map(|site| site.path.clone())
+            .unwrap_or_else(conite_core::paths::suggested_project_root);
         let mut logs = BTreeMap::new();
         for kind in ServiceKind::ALL {
             logs.insert(kind, core.logs(kind, 400).into_iter().collect());
@@ -174,6 +471,8 @@ impl ConiteApp {
             next_update_check: 0.0,
             update_progress: None,
             update_installing: false,
+            terminal: TerminalState::new(terminal_cwd, terminal_site),
+            waker: None,
         }
     }
 
@@ -211,6 +510,165 @@ impl ConiteApp {
 
     pub fn refresh_sites(&mut self) {
         self.sites = self.core.sites();
+    }
+
+    pub fn set_site_domain(&mut self, id: u64, mode: DomainMode, tx: &mut Tx) {
+        match self.core.set_site_domain(id, mode) {
+            Ok(()) => {
+                self.refresh_sites();
+                self.toast(format!("Serving at .{}.", mode.suffix()), false, tx.clock());
+            }
+            Err(err) => self.toast(err, true, tx.clock()),
+        }
+    }
+
+    pub fn terminal_select_site(&mut self, id: u64) {
+        if let Some(site) = self.sites.iter().find(|site| site.id == id) {
+            self.terminal.site_id = Some(id);
+            self.terminal.cwd = site.path.clone();
+        }
+    }
+
+    pub fn open_terminal(&mut self, id: u64) {
+        self.terminal_select_site(id);
+        self.page = Page::Terminal;
+    }
+
+    pub fn run_terminal_command(&mut self, tx: &mut Tx) {
+        if self.terminal.running {
+            self.toast(
+                "A command is already running. Stop it first.".to_owned(),
+                true,
+                tx.clock(),
+            );
+            return;
+        }
+        let command = self.terminal.input.text.trim().to_owned();
+        if command.is_empty() {
+            return;
+        }
+        self.terminal.input.clear();
+        self.terminal.history.push(command.clone());
+        self.terminal
+            .push_line(format!("$ {command}"), TerminalLineKind::Command);
+        if command == "clear" {
+            self.terminal.lines.clear();
+            return;
+        }
+        if let Some(rest) = command.strip_prefix("cd")
+            && (rest.is_empty() || rest.starts_with(' '))
+        {
+            let rest = rest.trim();
+            let plain = !rest.contains("&&")
+                && !rest.contains(';')
+                && !rest.contains('|')
+                && !rest.contains('>');
+            if plain {
+                match self.terminal_cd(rest) {
+                    Ok(()) => {
+                        let cwd = self.terminal.cwd.display().to_string();
+                        self.terminal.push_line(cwd, TerminalLineKind::Info);
+                    }
+                    Err(error) => self.terminal.push_line(error, TerminalLineKind::Error),
+                }
+                return;
+            }
+        }
+        self.terminal.running = true;
+        self.terminal.pid = None;
+        let cwd = self.terminal.cwd.clone();
+        let sender = self.terminal.tx.clone();
+        let waker = self.waker.clone();
+        spawn_terminal_command(command, cwd, sender, waker);
+    }
+
+    pub fn terminal_clear(&mut self) {
+        self.terminal.lines.clear();
+    }
+
+    pub fn stop_terminal(&mut self) {
+        let Some(pid) = self.terminal.pid.take() else {
+            return;
+        };
+        self.terminal
+            .push_line("Stopping…".to_owned(), TerminalLineKind::Info);
+        #[cfg(unix)]
+        {
+            let _ = Command::new("kill")
+                .arg("-TERM")
+                .arg(format!("-{pid}"))
+                .status();
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .creation_flags(0x0800_0000)
+                .status();
+        }
+    }
+
+    fn terminal_cd(&mut self, rest: &str) -> Result<(), String> {
+        let target = if rest.is_empty() {
+            home_dir()
+        } else {
+            conite_core::paths::expand_home(rest)
+        };
+        let target = if target.is_absolute() {
+            target
+        } else {
+            self.terminal.cwd.join(target)
+        };
+        let path = target
+            .canonicalize()
+            .map_err(|error| format!("cd: {}: {error}", target.display()))?;
+        if !path.is_dir() {
+            return Err(format!("cd: {} is not a folder.", path.display()));
+        }
+        self.terminal.cwd = path;
+        Ok(())
+    }
+
+    fn poll_terminal(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(event) = self.terminal.rx.try_recv() {
+            match event {
+                TerminalEvent::Started { pid } => {
+                    self.terminal.pid = Some(pid);
+                    self.terminal.running = true;
+                }
+                TerminalEvent::Line { text, error } => {
+                    let kind = if error {
+                        TerminalLineKind::Error
+                    } else {
+                        TerminalLineKind::Output
+                    };
+                    self.terminal.push_line(text, kind);
+                }
+                TerminalEvent::Done { code } => {
+                    self.terminal.running = false;
+                    self.terminal.pid = None;
+                    match code {
+                        Some(0) => {}
+                        Some(code) => self.terminal.push_line(
+                            format!("Process exited with code {code}."),
+                            TerminalLineKind::Error,
+                        ),
+                        None => self
+                            .terminal
+                            .push_line("Process stopped.".to_owned(), TerminalLineKind::Info),
+                    }
+                }
+                TerminalEvent::Failed { message } => {
+                    self.terminal.running = false;
+                    self.terminal.pid = None;
+                    self.terminal.push_line(message, TerminalLineKind::Error);
+                }
+            }
+            changed = true;
+        }
+        changed
     }
 
     pub fn refresh_settings(&mut self) {
@@ -722,6 +1180,20 @@ impl ConiteApp {
         let _ = tx.open_path(path);
     }
 
+    pub fn open_in_editor(&mut self, tx: &mut Tx, path: &Path, editor: Editor) {
+        match launch_editor(editor, path) {
+            Ok(()) => self.toast(format!("Opening in {}…", editor.name()), false, tx.clock()),
+            Err(error) => {
+                let message = if error.kind() == std::io::ErrorKind::NotFound {
+                    format!("{} isn't installed or isn't on PATH.", editor.name())
+                } else {
+                    format!("Couldn't open {}: {error}", editor.name())
+                };
+                self.toast(message, true, tx.clock());
+            }
+        }
+    }
+
     pub fn refresh_runtimes(&mut self) {
         self.core.refresh_runtimes();
     }
@@ -890,6 +1362,9 @@ impl ConiteApp {
 
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut changed = false;
+        if self.poll_terminal() {
+            changed = true;
+        }
         while let Ok(event) = self.events.try_recv() {
             self.apply(event, now, tx);
             changed = true;
@@ -964,5 +1439,34 @@ pub fn duration(secs: u64) -> String {
         format!("{}m {:02}s", secs / 60, secs % 60)
     } else {
         format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_terminal_command_reports_output_and_exit() {
+        let (tx, rx) = channel();
+        spawn_terminal_command(
+            "echo conite-terminal".to_owned(),
+            std::env::temp_dir(),
+            tx,
+            None,
+        );
+        let mut output = String::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(TerminalEvent::Line { text, .. }) => output.push_str(&text),
+                Ok(TerminalEvent::Done { .. }) | Ok(TerminalEvent::Failed { .. }) => break,
+                Ok(_) => {}
+                Err(_) => {}
+            }
+        }
+        assert!(output.contains("conite-terminal"), "output: {output}");
     }
 }

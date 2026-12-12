@@ -1,5 +1,6 @@
 //! Framework detection and the site registry, without touching a real project.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -110,5 +111,31 @@ fn adds_lists_and_removes_sites() {
     conite.remove_site(site.id);
     assert!(conite.sites().is_empty());
 
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn repairs_duplicate_site_ids() {
+    let root = temp_root("ids");
+    let paths = paths(&root);
+    let (conite, _events) = Conite::open_at(paths.clone());
+    let alpha = conite
+        .add_site(&project(&root, "alpha"))
+        .expect("alpha site");
+    let beta = conite.add_site(&project(&root, "beta")).expect("beta site");
+    assert_ne!(alpha.id, beta.id);
+
+    let mut config = Config::load(&paths);
+    config.sites[1].id = config.sites[0].id;
+    config.save(&paths).expect("save duplicate ids");
+    conite.shutdown();
+    drop(conite);
+
+    let (reopened, _events) = Conite::open_at(paths.clone());
+    let sites = reopened.sites();
+    let ids: BTreeSet<u64> = sites.iter().map(|site| site.id).collect();
+    assert_eq!(ids.len(), 2, "a duplicate id is repaired on open: {ids:?}");
+    assert!(sites.iter().all(|site| site.id != 0));
+    reopened.shutdown();
     let _ = fs::remove_dir_all(root);
 }

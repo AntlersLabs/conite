@@ -3,27 +3,32 @@
 use std::collections::VecDeque;
 
 use conite_core::{
-    Appearance, Category, Framework, InstallState, RuntimeInfo, ServiceKind, ServiceResource,
-    ServiceSnapshot, ServiceStatus, Site,
+    Appearance, Category, DomainMode, Framework, InstallState, RuntimeInfo, ServiceKind,
+    ServiceResource, ServiceSnapshot, ServiceStatus, Site,
 };
 use conite_ui::brands;
 use conite_ui::components::{
     card, dot, empty, field_label, framework_chip, kv, quiet_button, section, tile,
 };
+use conite_ui::icons::PLAY;
 use conite_ui::palette::{Pal, over};
 use conite_ui::style::{
     BODY, CODE, CODE_SMALL, FIGURE, H1, H3, MICRO, PAGE_PAD, UI, UI_MED, UI_SMALL,
 };
 use conite_ui::themes;
 use rune::{Color, El, Icon, ScrollSpec, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButtonVariant, Kit, Progress, Switch};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, IconButtonVariant, Kit, Progress, Switch, TextInput,
+};
 use rune_theme_opencode::icons as ic;
 
 use super::{
     action_button, framework_brand, icon_action, runtime_brand, service_brand, status_color,
     status_widget, update_fraction, update_progress_text,
 };
-use crate::app::{ConiteApp, Page, ResourcePoint, ServiceFilter, duration};
+use crate::app::{
+    ConiteApp, Editor, Page, ResourcePoint, ServiceFilter, TerminalLine, TerminalLineKind, duration,
+};
 
 // ---------------------------------------------------------------------------
 // Overview
@@ -1173,13 +1178,30 @@ pub fn sites(s: &ConiteApp, p: &Pal, k: &Kit) -> El {
     scroll_page(children)
 }
 
+fn domain_mode_chip(p: &Pal, id: u64, label: &str, active: bool, mode: DomainMode) -> El {
+    let mut chip = row()
+        .h(18.0)
+        .px(5.0)
+        .items_center()
+        .radius(4.0)
+        .cursor(rune::Cursor::Pointer)
+        .on_press_tx(move |s: &mut ConiteApp, tx| s.set_site_domain(id, mode, tx));
+    if active {
+        chip = chip.fill(p.layer1).border(1.0, p.border);
+    }
+    chip.child(text(format!(".{label}")).font(UI_SMALL).color(if active {
+        p.text
+    } else {
+        p.faint
+    }))
+}
+
 fn site_card(s: &ConiteApp, p: &Pal, k: &Kit, site: &Site) -> El {
     let (glyph, color) = match framework_brand(site.framework) {
         Some((glyph, id)) => (glyph, brands::brand_color(id, p.dark)),
         None => (&ic::FOLDER, p.icon_muted),
     };
     let path = site.path.clone();
-    let url = s.core.site_url(site);
     let id = site.id;
     let running = s.core.site_running(id);
     let can_serve = matches!(
@@ -1210,6 +1232,13 @@ fn site_card(s: &ConiteApp, p: &Pal, k: &Kit, site: &Site) -> El {
                                 .truncate(),
                         ),
                 )
+                .child(icon_action(
+                    k,
+                    &ic::TERMINAL,
+                    "Open terminal",
+                    IconButtonVariant::Ghost,
+                    move |s: &mut ConiteApp, _tx| s.open_terminal(id),
+                ))
                 .child({
                     let id = site.id;
                     icon_action(
@@ -1241,12 +1270,26 @@ fn site_card(s: &ConiteApp, p: &Pal, k: &Kit, site: &Site) -> El {
                     row()
                         .h(22.0)
                         .px(7.0)
-                        .gap(5.0)
+                        .gap(4.0)
                         .items_center()
                         .radius(6.0)
                         .fill(p.layer2)
                         .child(icon(&ic::GLOBE, 11.0).color(p.icon_muted))
-                        .child(text(url).font(UI_SMALL).color(p.muted)),
+                        .child(text(site.domain_base()).font(UI_SMALL).color(p.muted))
+                        .child(domain_mode_chip(
+                            p,
+                            id,
+                            "localhost",
+                            site.domain_mode == DomainMode::Localhost,
+                            DomainMode::Localhost,
+                        ))
+                        .child(domain_mode_chip(
+                            p,
+                            id,
+                            "test",
+                            site.domain_mode == DomainMode::Test,
+                            DomainMode::Test,
+                        )),
                 )
                 .child(el().grow(1.0))
                 .child(if running {
@@ -1303,7 +1346,10 @@ fn site_card(s: &ConiteApp, p: &Pal, k: &Kit, site: &Site) -> El {
                     "Open folder",
                     ButtonVariant::Ghost,
                     Some(&ic::FOLDER),
-                    move |s, tx| s.open_path(tx, &path),
+                    {
+                        let path = path.clone();
+                        move |s, tx| s.open_path(tx, &path)
+                    },
                 ))
                 .child(el().grow(1.0))
                 .child(if running {
@@ -1317,6 +1363,40 @@ fn site_card(s: &ConiteApp, p: &Pal, k: &Kit, site: &Site) -> El {
                 } else {
                     text("PHP + nginx".to_owned()).font(UI_SMALL).color(p.faint)
                 }),
+        )
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(6.0)
+                .child(text("Open with".to_owned()).font(UI_SMALL).color(p.faint))
+                .child(action_button(
+                    k,
+                    "VS Code",
+                    ButtonVariant::Ghost,
+                    Some(&brands::VSCODE),
+                    {
+                        let path = path.clone();
+                        move |s, tx| s.open_in_editor(tx, &path, Editor::VsCode)
+                    },
+                ))
+                .child(action_button(
+                    k,
+                    "Zed",
+                    ButtonVariant::Ghost,
+                    Some(&brands::ZED),
+                    {
+                        let path = path.clone();
+                        move |s, tx| s.open_in_editor(tx, &path, Editor::Zed)
+                    },
+                ))
+                .child(action_button(
+                    k,
+                    "Cursor",
+                    ButtonVariant::Ghost,
+                    Some(&brands::CURSOR),
+                    move |s, tx| s.open_in_editor(tx, &path, Editor::Cursor),
+                )),
         )
 }
 
@@ -1446,6 +1526,161 @@ fn runtime_card(p: &Pal, dark: bool, info: &RuntimeInfo) -> El {
                     .color(p.muted),
                 ),
         )
+}
+
+// ---------------------------------------------------------------------------
+// Terminal
+// ---------------------------------------------------------------------------
+
+pub fn terminal(s: &ConiteApp, p: &Pal, k: &Kit) -> El {
+    let term = &s.terminal;
+    let mut picker = row().gap(4.0).flex_wrap();
+    if s.sites.is_empty() {
+        picker = picker.child(
+            text("No sites yet".to_owned())
+                .font(UI_SMALL)
+                .color(p.faint),
+        );
+    } else {
+        for site in &s.sites {
+            let id = site.id;
+            let active = term.site_id == Some(id);
+            let mut chip = row()
+                .h(24.0)
+                .px(9.0)
+                .gap(5.0)
+                .center()
+                .radius(6.0)
+                .cursor(rune::Cursor::Pointer)
+                .on_press(move |s: &mut ConiteApp| s.terminal_select_site(id))
+                .child(text(site.name.clone()).font(UI_SMALL).color(if active {
+                    p.text
+                } else {
+                    p.muted
+                }));
+            if active {
+                chip = chip.fill(p.layer1).border(1.0, p.border);
+            }
+            picker = picker.child(chip);
+        }
+    }
+
+    let cwd = term.cwd.display().to_string();
+    let mut header = row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(dot(if term.running { p.success } else { p.faint }, 8.0))
+        .child(
+            text(if term.running { "Running" } else { "Ready" }.to_owned())
+                .font(UI_SMALL)
+                .color(if term.running { p.success } else { p.muted }),
+        )
+        .child(text(cwd).font(CODE_SMALL).color(p.faint).truncate())
+        .child(el().grow(1.0));
+    if term.running {
+        header = header.child(quiet_button(
+            k,
+            "Stop",
+            Some(&ic::STOP),
+            |s: &mut ConiteApp, _tx| s.stop_terminal(),
+        ));
+    }
+    header = header.child(icon_action(
+        k,
+        &ic::TRASH,
+        "Clear terminal",
+        IconButtonVariant::Ghost,
+        |s: &mut ConiteApp, _tx| s.terminal_clear(),
+    ));
+
+    let mut output = col()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .scroll(ScrollSpec::stick_bottom())
+        .padding(12.0)
+        .gap(1.0);
+    if term.lines.is_empty() {
+        output = output.child(el().w_full().grow(1.0).center().child(empty(
+            p,
+            &ic::TERMINAL,
+            "A terminal for your projects",
+            "Run composer, artisan, npm or cargo in the selected site's folder.",
+            None,
+        )));
+    } else {
+        for (index, line) in term.lines.iter().rev().take(1200).rev().enumerate() {
+            output = output.child(terminal_line(p, line, index));
+        }
+    }
+
+    let input = TextInput::new(&term.input)
+        .placeholder("Run a command…")
+        .leading_icon(&ic::TERMINAL)
+        .width(None)
+        .on_edit(|s: &mut ConiteApp| &mut s.terminal.input)
+        .on_submit(|s: &mut ConiteApp, tx| s.run_terminal_command(tx))
+        .build(k);
+
+    let viewer = card(p)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(0.0)
+        .child(header.padding(12.0))
+        .child(el().w_full().h(1.0).fill(p.border))
+        .child(output.grow(1.0))
+        .child(el().w_full().h(1.0).fill(p.border))
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.0)
+                .padding(10.0)
+                .child(text("$".to_owned()).font(CODE).color(p.accent))
+                .child(el().grow(1.0).child(input))
+                .child(action_button(
+                    k,
+                    "Run",
+                    ButtonVariant::Submit,
+                    Some(&PLAY),
+                    |s: &mut ConiteApp, tx| s.run_terminal_command(tx),
+                )),
+        );
+
+    col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .padding(PAGE_PAD)
+        .gap(10.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.0)
+                .child(text("Folder".to_owned()).font(UI_SMALL).color(p.faint))
+                .child(picker)
+                .child(el().grow(1.0)),
+        )
+        .child(viewer)
+}
+
+fn terminal_line(p: &Pal, line: &TerminalLine, index: usize) -> El {
+    let color = match line.kind {
+        TerminalLineKind::Command => p.text,
+        TerminalLineKind::Info => p.faint,
+        TerminalLineKind::Output => p.muted,
+        TerminalLineKind::Error => p.danger,
+    };
+    row().key(format!("terminal-line-{index}")).w_full().child(
+        text(line.text.clone())
+            .font(CODE_SMALL)
+            .color(color)
+            .grow(1.0)
+            .wrap(),
+    )
 }
 
 // ---------------------------------------------------------------------------

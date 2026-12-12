@@ -95,6 +95,7 @@ static SCENES: &[Scene] = &[
         s.page = Page::Runtimes;
         s.runtimes = conite_core::probe_runtimes_at(s.core.paths());
     }),
+    ("terminal", |s| s.page = Page::Terminal),
     ("logs", |s| s.page = Page::Logs),
     ("settings", |s| s.page = Page::Settings),
     ("add-site", |s| {

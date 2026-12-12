@@ -183,6 +183,23 @@ impl WebServer {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DomainMode {
+    #[default]
+    Localhost,
+    Test,
+}
+
+impl DomainMode {
+    pub fn suffix(self) -> &'static str {
+        match self {
+            DomainMode::Localhost => "localhost",
+            DomainMode::Test => "test",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Site {
     pub id: u64,
@@ -192,6 +209,9 @@ pub struct Site {
     #[serde(default)]
     pub version: Option<String>,
     pub domain: String,
+    /// Which alias Conite serves. Only one is live at a time.
+    #[serde(default)]
+    pub domain_mode: DomainMode,
     /// The local port nginx serves this project on. Assigned when the site is registered.
     #[serde(default)]
     pub port: u16,
@@ -216,6 +236,7 @@ impl Site {
             framework: detection.framework,
             version: detection.version.clone(),
             domain,
+            domain_mode: DomainMode::Localhost,
             port: 0,
             server: WebServer::Nginx,
             created_at: now_secs() as i64,
@@ -229,7 +250,7 @@ impl Site {
 
     /// The no-hosts-entry domain. Existing .test domains migrate to the same name under
     /// .localhost; modern browsers resolve wildcard localhost to loopback themselves.
-    fn domain_base(&self) -> String {
+    pub fn domain_base(&self) -> String {
         self.domain
             .trim_end_matches(".test")
             .trim_end_matches(".localhost")
@@ -244,6 +265,21 @@ impl Site {
     /// layer, so Conite advertises .localhost and keeps .test as an alias for migrations.
     pub fn test_domain(&self) -> String {
         format!("{}.test", self.domain_base())
+    }
+
+    pub fn serve_domain(&self) -> String {
+        match self.domain_mode {
+            DomainMode::Localhost => self.local_domain(),
+            DomainMode::Test => self.test_domain(),
+        }
+    }
+
+    pub fn serve_url(&self, port: u16) -> String {
+        if port == 80 {
+            format!("http://{}", self.serve_domain())
+        } else {
+            format!("http://{}:{}", self.serve_domain(), port)
+        }
     }
 
     pub fn local_url(&self, port: u16) -> String {

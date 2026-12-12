@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Local;
 
-use crate::config::{Appearance, Config, ServiceSettings, Site, now_secs};
+use crate::config::{Appearance, Config, DomainMode, ServiceSettings, Site};
 use crate::detect::{find_binary_in, find_near, resolve_service_binary};
 use crate::framework::{Detection, Framework, detect};
 use crate::install::{
@@ -197,7 +197,8 @@ impl Conite {
     pub fn open_at(paths: Paths) -> (Conite, Receiver<CoreEvent>) {
         let _ = paths.ensure();
         let mut config = Config::load(&paths);
-        let mut changed = assign_site_ports(&mut config.sites);
+        let mut changed = assign_site_ids(&mut config.sites);
+        changed |= assign_site_ports(&mut config.sites);
         for site in &mut config.sites {
             let simplified = crate::paths::simplify_path(site.path.clone());
             if simplified != site.path {
@@ -776,7 +777,7 @@ impl Conite {
                     stage("Registering the site", Some(0.94));
                     let site = core.add_site_with_port(&target, port)?;
                     if kind == provision::ProjectKind::Laravel {
-                        provision::set_app_url(&target, &site.local_url(web_port))?;
+                        provision::set_app_url(&target, &site.serve_url(web_port))?;
                     }
                     stage("Starting the local server", Some(0.97));
                     let (served, warning) = match core.serve_site_blocking(site.id) {
@@ -841,7 +842,7 @@ impl Conite {
             suffix += 1;
         }
         let detection = detect(&path);
-        let id = now_secs() * 1000 + inner.config.sites.len() as u64;
+        let id = next_site_id(&inner.config.sites);
         let mut site = Site::new(path, name, domain, &detection, id);
         site.port = requested_port.unwrap_or_else(|| next_site_port(&inner.config.sites));
         inner.config.sites.push(site.clone());
@@ -890,7 +891,38 @@ impl Conite {
     }
 
     pub fn site_url(&self, site: &Site) -> String {
-        site.local_url(self.service_settings(ServiceKind::Nginx).port)
+        site.serve_url(self.service_settings(ServiceKind::Nginx).port)
+    }
+
+    /// Switch a site between its .localhost and .test names. The old vhost is replaced, so
+    /// the two are never served at the same time.
+    pub fn set_site_domain(&self, id: u64, mode: DomainMode) -> Result<(), String> {
+        let site = {
+            let mut inner = lock(&self.inner);
+            let site = inner
+                .config
+                .sites
+                .iter_mut()
+                .find(|site| site.id == id)
+                .ok_or_else(|| "That project is no longer registered.".to_owned())?;
+            if site.domain_mode == mode {
+                return Ok(());
+            }
+            site.domain_mode = mode;
+            let site = site.clone();
+            let _ = inner.config.save(&self.paths);
+            site
+        };
+        self.write_site_configs()?;
+        if self.is_running(ServiceKind::Nginx) {
+            self.reload_nginx()?;
+        }
+        if site.framework == Framework::Laravel {
+            let public_url = self.site_url(&site);
+            let _ = provision::update_local_app_url(&site.path, &public_url);
+        }
+        self.notify(CoreEvent::Sites);
+        Ok(())
     }
 
     /// Start a site's PHP server and nginx vhost in the background, then hand the URL back to
@@ -1223,6 +1255,7 @@ impl Conite {
         let binary = resolve_service_binary(&self.paths, &settings)
             .ok_or_else(|| "nginx isn't installed.".to_owned())?;
         let root = self.paths.service_data(ServiceKind::Nginx).join("nginx");
+        let _ = prepare_nginx(&root, settings.port)?;
         let mut command = Command::new(binary);
         command
             .arg("-p")
@@ -1778,6 +1811,38 @@ impl Conite {
     }
 }
 
+fn next_site_id(sites: &[Site]) -> u64 {
+    sites
+        .iter()
+        .map(|site| site.id)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1)
+}
+
+/// Older builds minted ids from the clock and the list length, so removing a site and adding
+/// another in the same second could give two projects the same id. Ids key the runtime map and
+/// the per-site nginx file, so a collision made one site's vhost overwrite the other's. Give the
+/// duplicate a fresh id above every existing one when the config is opened.
+fn assign_site_ids(sites: &mut [Site]) -> bool {
+    let mut used = BTreeSet::new();
+    let mut next = next_site_id(sites);
+    let mut changed = false;
+    for site in sites.iter_mut() {
+        if site.id != 0 && used.insert(site.id) {
+            continue;
+        }
+        while used.contains(&next) {
+            next = next.saturating_add(1);
+        }
+        site.id = next;
+        used.insert(next);
+        next = next.saturating_add(1);
+        changed = true;
+    }
+    changed
+}
+
 /// Assign stable ports to sites created before ports existed. Ports are loopback-only and start
 /// above the privileged range so serving works without elevation on every platform.
 fn assign_site_ports(sites: &mut [Site]) -> bool {
@@ -1840,7 +1905,7 @@ fn nginx_site_config(site: &Site, php_port: Option<u16>, logs_dir: &Path, web_po
         logs_dir,
         web_port,
         Some(web_port),
-        &format!("{} {}", site.local_domain(), site.test_domain()),
+        &site.serve_domain(),
     ));
     config
 }
@@ -2596,7 +2661,7 @@ fn prepare_nginx(root: &Path, port: u16) -> Result<PathBuf, String> {
     if !welcome.exists() {
         let _ = std::fs::write(
             &welcome,
-            "<!doctype html><meta charset=\"utf-8\"><title>Conite</title>\n<body style=\"font: 15px system-ui; display:grid; place-items:center; height:100vh; margin:0; background:#fafafa; color:#171717\">\n<main style=\"text-align:center\"><h1 style=\"font-weight:600\">Conite is serving</h1><p style=\"color:#6f6f6f\">Add a site to take over this address.</p></main></body>\n",
+            "<!doctype html><meta charset=\"utf-8\"><title>Conite</title>\n<body style=\"font: 15px system-ui; display:grid; place-items:center; height:100vh; margin:0; background:#fafafa; color:#171717\">\n<main style=\"text-align:center\"><h1 style=\"font-weight:600\">No site is serving this address</h1><p style=\"color:#6f6f6f\">Start the site in Conite, or add a project to take it over.</p></main></body>\n",
         );
     }
     let conf = format!(
@@ -2617,7 +2682,8 @@ fn prepare_nginx(root: &Path, port: u16) -> Result<PathBuf, String> {
            scgi_temp_path \"{tmp}/scgi\";\n\
            types {{ text/html html htm; text/css css; application/javascript js mjs; application/json json; image/svg+xml svg; image/png png; image/jpeg jpg jpeg; image/webp webp; font/woff2 woff2; font/ttf ttf; }}\n\
            server {{\n\
-             listen {port} default_server;\n\
+             listen 127.0.0.1:{port} default_server;\n\
+             listen [::1]:{port} default_server;\n\
              server_name localhost;\n\
              root \"{html}\";\n\
              index index.html;\n\
